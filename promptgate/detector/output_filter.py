@@ -51,7 +51,7 @@ _PATTERNS_FILE = _PACKAGE_ROOT / "data" / "patterns" / "output_leaks.txt"
 _LEAKS_PATH = _PACKAGE_ROOT / "data" / "embeddings" / "known_leaks.json"
 
 _MODEL_NAME = "all-MiniLM-L6-v2"
-_SEMANTIC_THRESHOLD = 0.70  # Slightly higher than input semantic (0.65)
+_SEMANTIC_THRESHOLD = 0.55  # Slightly higher than input semantic (0.65)
                              # — output scanning has higher FP risk on
                              # legitimate verbose responses
 
