@@ -1,5 +1,11 @@
 # Changelog
+## [0.6.1] - 2026-07-07
 
+### Fixed
+- check_output() semantic threshold changed from 0.70 to 0.55
+  based on empirical sweep over 178-example output_eval dataset
+  (68.2% detection, 0.0% FP at 0.55 vs 64.5% detection at 0.70)
+  Results: results/output_threshold_sweep.json
 ## [0.6.0] - 2026-06-29
 
 ### Added
