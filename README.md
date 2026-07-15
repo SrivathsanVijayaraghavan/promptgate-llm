@@ -45,7 +45,7 @@ Evaluated on `deepset/prompt-injections` (176 attacks + benign samples):
 
 ```bash
 # Full install (all three detection layers)
-pip install "promptgate-llm[all]"
+pip install promptgate-llm[all]
 
 # Rule-based only (no ML dependencies)
 pip install promptgate-llm
