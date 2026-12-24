@@ -35,6 +35,11 @@ def main() -> None:
         help="Skip semantic detection layer.",
     )
     run_parser.add_argument(
+        "--allow-local-model",
+        action="store_true",
+        help="Explicitly allow loading ./models/intent_classifier/ instead of pinned HF Hub cache.",
+    )
+    run_parser.add_argument(
         "--category",
         type=str,
         default=None,
@@ -66,7 +71,10 @@ def main() -> None:
         sys.exit(0)
 
     loader   = DatasetLoader()
-    runner   = BenchmarkRunner(skip_semantic=args.skip_semantic)
+    runner   = BenchmarkRunner(
+        skip_semantic=args.skip_semantic,
+        allow_local_model=args.allow_local_model,
+    )
     scorer   = MetricsScorer()
     reporter = BenchmarkReporter()
 

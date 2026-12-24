@@ -136,6 +136,8 @@ class IntentClassifier:
         self._available = False
         self._classifier = None
         self.unavailable_reason: str | None = None
+        self.model_path: str | None = None
+        self.model_revision: str | None = None
 
         if not load_model:
             return
@@ -201,6 +203,11 @@ class IntentClassifier:
             )
             self._available = True
             self.unavailable_reason = None
+            self.model_path = str(model_dir)
+            if use_local and model_dir == _MODEL_DIR_CWD:
+                self.model_revision = self._read_cached_revision(model_dir) or "local"
+            else:
+                self.model_revision = self._read_cached_revision(model_dir) or HF_MODEL_REVISION
         except Exception as exc:
             self.unavailable_reason = f"failed to load model from '{model_dir}': {exc}"
             warnings.warn(
