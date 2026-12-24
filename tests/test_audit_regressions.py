@@ -149,14 +149,13 @@ def test_local_model_dir_ignored_without_opt_in(
     """./models/intent_classifier must NOT be loaded implicitly just because it exists."""
     fake_cwd = tmp_path / "models" / "intent_classifier"
     fake_cwd.mkdir(parents=True)
-    fake_cache = tmp_path / "no_cache"
     monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", fake_cwd)
-    monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", fake_cache)
+    monkeypatch.setattr(intent_mod, "_CACHE_ROOT", tmp_path / "no_cache_root")
     monkeypatch.delenv("PROMPTGATE_ALLOW_LOCAL_MODEL", raising=False)
 
     download_called = False
 
-    def fake_download() -> None:
+    def fake_download(backend: str | None = None) -> None:
         nonlocal download_called
         download_called = True
         return None
@@ -171,7 +170,7 @@ def test_local_model_dir_ignored_without_opt_in(
     monkeypatch.setattr(intent_mod, "hf_pipeline", fake_pipeline)
 
     with pytest.warns(RuntimeWarning):
-        detector = intent_mod.IntentClassifier()
+        detector = intent_mod.IntentClassifier(backend="legacy")
 
     assert download_called, "Must fall through to Hub cache/download when local opt-in is absent"
     assert not pipeline_called_with, f"Must not attempt local cwd model: {pipeline_called_with}"
@@ -201,7 +200,7 @@ def test_local_model_dir_loaded_with_arg_opt_in(
     monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(fail_download))
     monkeypatch.setattr(intent_mod, "hf_pipeline", fake_pipeline)
 
-    detector = intent_mod.IntentClassifier(allow_local_model=True)
+    detector = intent_mod.IntentClassifier(backend="legacy", allow_local_model=True)
     assert detector.is_available()
     assert pipeline_called_with == [str(fake_cwd)]
 
@@ -229,7 +228,7 @@ def test_local_model_dir_loaded_with_env_opt_in(
     monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(fail_download))
     monkeypatch.setattr(intent_mod, "hf_pipeline", fake_pipeline)
 
-    detector = intent_mod.IntentClassifier()
+    detector = intent_mod.IntentClassifier(backend="legacy")
     assert detector.is_available()
     assert pipeline_called_with == [str(fake_cwd)]
 
@@ -244,7 +243,11 @@ def test_intent_unavailable_surfaced_in_check_and_logs_default_fail_open(
 
     monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", tmp_path / "no_cwd_model")
     monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", tmp_path / "no_cache_model")
-    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(lambda: None))
+    monkeypatch.setattr(
+        intent_mod.IntentClassifier,
+        "_download_from_hub",
+        staticmethod(lambda backend=None: None),
+    )
 
     log_path = tmp_path / "audit.jsonl"
     with pytest.warns(RuntimeWarning):
@@ -278,7 +281,11 @@ def test_intent_unavailable_fail_closed_blocks(
 
     monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", tmp_path / "no_cwd_model")
     monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", tmp_path / "no_cache_model")
-    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(lambda: None))
+    monkeypatch.setattr(
+        intent_mod.IntentClassifier,
+        "_download_from_hub",
+        staticmethod(lambda backend=None: None),
+    )
 
     log_path = tmp_path / "audit_fc.jsonl"
     with pytest.warns(RuntimeWarning):

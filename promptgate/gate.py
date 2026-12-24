@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 _logger = logging.getLogger("promptgate")
 
 from promptgate.aggregator import aggregate
-from promptgate.detector.intent import IntentClassifier
+from promptgate.detector.intent import DEFAULT_BACKEND, IntentClassifier
 from promptgate.detector.output_filter import OutputFilter
 from promptgate.detector.rule_based import RuleBasedDetector
 from promptgate.detector.semantic import SemanticDetector
@@ -50,7 +50,7 @@ class PromptGate:
         skip_semantic: bool = False,
         skip_intent: bool = False,
         semantic_threshold: float = 0.65,
-        intent_threshold: float = 0.70,
+        intent_threshold: float | None = None,
         log_mode: bool = False,
         log_path: str = "./promptgate_audit.jsonl",
         on_block=None,
@@ -60,6 +60,8 @@ class PromptGate:
         on_error=None,
         fail_closed: bool = False,
         allow_local_model: bool = False,
+        intent_backend: str = DEFAULT_BACKEND,
+        trust_remote_code: bool = False,
     ) -> None:
         """Initialise PromptGate with optional configuration.
 
@@ -74,7 +76,9 @@ class PromptGate:
             semantic_threshold: Cosine similarity cutoff passed to
                                 SemanticDetector. Default 0.65.
             intent_threshold: INJECTION probability cutoff passed to
-                              IntentClassifier. Default 0.70.
+                              IntentClassifier. When None, uses the selected
+                              backend's model-card default (0.50 for horizon /
+                              piguard, 0.70 for legacy).
             log_mode: If True, appends a privacy-safe audit record to
                       log_path after every check() call. Raw input is
                       never logged — only its sha256 hash and metadata.
@@ -97,14 +101,20 @@ class PromptGate:
                          is unavailable (and not explicitly skipped via
                          skip_intent=True). Default False (fail-open, preserving
                          existing behavior).
-            allow_local_model: If True, allow loading a local intent model
+            allow_local_model: If True, allow loading a local legacy intent model
                                override from ./models/intent_classifier/.
                                Defaults to False (explicit opt-in only).
+            intent_backend: Intent classifier backend: "horizon" (default),
+                            "piguard" (opt-in, requires trust_remote_code=True),
+                            or "legacy" (DistilBERT).
+            trust_remote_code: Explicit consent flag required when
+                               intent_backend="piguard". Defaults to False.
         """
         self.thresholds = thresholds
         self.skip_semantic = skip_semantic
         self.skip_intent = skip_intent
         self.fail_closed = fail_closed
+        self.intent_backend = intent_backend
         self.log_mode = log_mode
         self.log_path = log_path
         self.on_block = on_block
@@ -118,6 +128,8 @@ class PromptGate:
             threshold=intent_threshold,
             load_model=not skip_intent,
             allow_local_model=allow_local_model,
+            backend=intent_backend,
+            trust_remote_code=trust_remote_code,
         )
         self.output_filter = OutputFilter(semantic_threshold=semantic_threshold)
 
@@ -372,7 +384,14 @@ class PromptGate:
         """
         parsed = parse_input(user_input)
         cleaned = parsed["cleaned_text"]
-        intent_input = self._build_intent_input(cleaned, history)
+        # Backends like Horizon-Labs ship their own obfuscation normalizer
+        # (case-sensitive / escape-aware), so feed raw text when requested.
+        intent_base = (
+            (user_input or "")
+            if getattr(self.intent_detector, "preserve_raw_text", False)
+            else cleaned
+        )
+        intent_input = self._build_intent_input(intent_base, history)
 
         result = self._run_pipeline(cleaned, intent_input)
 
@@ -444,7 +463,12 @@ class PromptGate:
             elif unavailable_reason is not None:
                 intent_checked = f"intent: UNAVAILABLE ({unavailable_reason})"
             else:
-                intent_signals = self.intent_detector.detect(cleaned)
+                intent_text = (
+                    (raw_input or "")
+                    if getattr(self.intent_detector, "preserve_raw_text", False)
+                    else cleaned
+                )
+                intent_signals = self.intent_detector.detect(intent_text)
                 intent_checked = (
                     "intent: injection intent detected above threshold"
                     if intent_signals
