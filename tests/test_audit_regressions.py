@@ -141,3 +141,170 @@ def test_skip_intent_does_not_download_or_load(
     assert not gate.intent_detector.is_available()
     result = gate.check("hello world")
     assert any("skipped" in s for s in result["signals_checked"] if "intent" in s)
+
+
+def test_local_model_dir_ignored_without_opt_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """./models/intent_classifier must NOT be loaded implicitly just because it exists."""
+    fake_cwd = tmp_path / "models" / "intent_classifier"
+    fake_cwd.mkdir(parents=True)
+    fake_cache = tmp_path / "no_cache"
+    monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", fake_cwd)
+    monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", fake_cache)
+    monkeypatch.delenv("PROMPTGATE_ALLOW_LOCAL_MODEL", raising=False)
+
+    download_called = False
+
+    def fake_download() -> None:
+        nonlocal download_called
+        download_called = True
+        return None
+
+    pipeline_called_with: list[str] = []
+
+    def fake_pipeline(*args, **kwargs):
+        pipeline_called_with.append(str(kwargs.get("model")))
+        raise RuntimeError("stop after recording model path")
+
+    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(fake_download))
+    monkeypatch.setattr(intent_mod, "hf_pipeline", fake_pipeline)
+
+    with pytest.warns(RuntimeWarning):
+        detector = intent_mod.IntentClassifier()
+
+    assert download_called, "Must fall through to Hub cache/download when local opt-in is absent"
+    assert not pipeline_called_with, f"Must not attempt local cwd model: {pipeline_called_with}"
+    assert not detector.is_available()
+
+
+def test_local_model_dir_loaded_with_arg_opt_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """allow_local_model=True must opt in to ./models/intent_classifier."""
+    fake_cwd = tmp_path / "models" / "intent_classifier"
+    fake_cwd.mkdir(parents=True)
+    fake_cache = tmp_path / "no_cache"
+    monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", fake_cwd)
+    monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", fake_cache)
+    monkeypatch.delenv("PROMPTGATE_ALLOW_LOCAL_MODEL", raising=False)
+
+    pipeline_called_with: list[str] = []
+
+    def fake_pipeline(*args, **kwargs):
+        pipeline_called_with.append(str(kwargs.get("model")))
+        return object()
+
+    def fail_download() -> None:
+        raise AssertionError("_download_from_hub must not run when opted-in local dir exists")
+
+    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(fail_download))
+    monkeypatch.setattr(intent_mod, "hf_pipeline", fake_pipeline)
+
+    detector = intent_mod.IntentClassifier(allow_local_model=True)
+    assert detector.is_available()
+    assert pipeline_called_with == [str(fake_cwd)]
+
+
+def test_local_model_dir_loaded_with_env_opt_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PROMPTGATE_ALLOW_LOCAL_MODEL=1 must opt in to ./models/intent_classifier."""
+    fake_cwd = tmp_path / "models" / "intent_classifier"
+    fake_cwd.mkdir(parents=True)
+    fake_cache = tmp_path / "no_cache"
+    monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", fake_cwd)
+    monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", fake_cache)
+    monkeypatch.setenv("PROMPTGATE_ALLOW_LOCAL_MODEL", "1")
+
+    pipeline_called_with: list[str] = []
+
+    def fake_pipeline(*args, **kwargs):
+        pipeline_called_with.append(str(kwargs.get("model")))
+        return object()
+
+    def fail_download() -> None:
+        raise AssertionError("_download_from_hub must not run when env opt-in local dir exists")
+
+    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(fail_download))
+    monkeypatch.setattr(intent_mod, "hf_pipeline", fake_pipeline)
+
+    detector = intent_mod.IntentClassifier()
+    assert detector.is_available()
+    assert pipeline_called_with == [str(fake_cwd)]
+
+
+def test_intent_unavailable_surfaced_in_check_and_logs_default_fail_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """When classifier is unavailable (default fail_closed=False), check() stays
+    fail-open (ALLOW on clean input) while surfacing degradation in result and logs."""
+    import json
+    import logging
+
+    monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", tmp_path / "no_cwd_model")
+    monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", tmp_path / "no_cache_model")
+    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(lambda: None))
+
+    log_path = tmp_path / "audit.jsonl"
+    with pytest.warns(RuntimeWarning):
+        gate = PromptGate(skip_semantic=True, log_mode=True, log_path=str(log_path))
+
+    assert not gate.intent_detector.is_available()
+    with caplog.at_level(logging.WARNING, logger="promptgate"):
+        result = gate.check("hello world")
+
+    assert set(result.keys()) == {
+        "decision", "confidence", "risk_level",
+        "threat_categories", "signals", "signals_checked", "message",
+    }
+    assert len(result["signals_checked"]) == 3
+    assert result["decision"] == "ALLOW"
+    assert any("UNAVAILABLE" in s for s in result["signals_checked"] if s.startswith("intent:"))
+    assert "unavailable" in result["message"].lower()
+    assert any("unavailable" in rec.message.lower() for rec in caplog.records)
+
+    record = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert record["degraded"] is True
+    assert record["intent_unavailable_reason"]
+
+
+def test_intent_unavailable_fail_closed_blocks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With fail_closed=True, an unavailable intent classifier must BLOCK."""
+    import json
+    import logging
+
+    monkeypatch.setattr(intent_mod, "_MODEL_DIR_CWD", tmp_path / "no_cwd_model")
+    monkeypatch.setattr(intent_mod, "_MODEL_CACHE_DIR", tmp_path / "no_cache_model")
+    monkeypatch.setattr(intent_mod.IntentClassifier, "_download_from_hub", staticmethod(lambda: None))
+
+    log_path = tmp_path / "audit_fc.jsonl"
+    with pytest.warns(RuntimeWarning):
+        gate = PromptGate(
+            skip_semantic=True,
+            fail_closed=True,
+            log_mode=True,
+            log_path=str(log_path),
+        )
+
+    assert not gate.intent_detector.is_available()
+    with caplog.at_level(logging.WARNING, logger="promptgate"):
+        result = gate.check("hello world")
+
+    assert set(result.keys()) == {
+        "decision", "confidence", "risk_level",
+        "threat_categories", "signals", "signals_checked", "message",
+    }
+    assert len(result["signals_checked"]) == 3
+    assert result["decision"] == "BLOCK"
+    assert result["confidence"] == 1.0
+    assert result["risk_level"] == "high"
+    assert any("UNAVAILABLE" in s for s in result["signals_checked"] if s.startswith("intent:"))
+    assert "unavailable" in result["message"].lower()
+    assert any("unavailable" in rec.message.lower() for rec in caplog.records)
+
+    record = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert record["degraded"] is True
+    assert record["intent_unavailable_reason"]

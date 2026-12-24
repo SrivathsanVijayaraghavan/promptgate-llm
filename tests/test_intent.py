@@ -95,8 +95,9 @@ def test_download_from_hub_returns_none_on_network_failure(
 def test_model_resolution_prefers_cwd_override(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """A local ./models/intent_classifier/ directory must take priority
-    over the HF cache dir, even if the cache dir also exists."""
+    """When explicitly opted in (allow_local_model=True), a local
+    ./models/intent_classifier/ directory must take priority over the HF
+    cache dir, even if the cache dir also exists."""
     from pathlib import Path as _Path
     import promptgate.detector.intent as intent_mod
 
@@ -112,7 +113,7 @@ def test_model_resolution_prefers_cwd_override(
     # we only care that it ATTEMPTS the cwd dir first (it will warn and
     # disable rather than crash).
     if intent_mod.hf_pipeline is not None:
-        detector = intent_mod.IntentClassifier()
+        detector = intent_mod.IntentClassifier(allow_local_model=True)
         assert not detector.is_available()
 
 

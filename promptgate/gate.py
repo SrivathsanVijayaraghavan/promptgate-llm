@@ -3,7 +3,10 @@
 import asyncio
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
+
+_logger = logging.getLogger("promptgate")
 
 from promptgate.aggregator import aggregate
 from promptgate.detector.intent import IntentClassifier
@@ -55,6 +58,8 @@ class PromptGate:
         on_review=None,
         on_allow=None,
         on_error=None,
+        fail_closed: bool = False,
+        allow_local_model: bool = False,
     ) -> None:
         """Initialise PromptGate with optional configuration.
 
@@ -88,10 +93,18 @@ class PromptGate:
                       hook raises an exception. If on_error itself raises,
                       the exception is silently swallowed. Hook failures
                       never affect the detection result.
+            fail_closed: If True, BLOCK requests when the intent classifier
+                         is unavailable (and not explicitly skipped via
+                         skip_intent=True). Default False (fail-open, preserving
+                         existing behavior).
+            allow_local_model: If True, allow loading a local intent model
+                               override from ./models/intent_classifier/.
+                               Defaults to False (explicit opt-in only).
         """
         self.thresholds = thresholds
         self.skip_semantic = skip_semantic
         self.skip_intent = skip_intent
+        self.fail_closed = fail_closed
         self.log_mode = log_mode
         self.log_path = log_path
         self.on_block = on_block
@@ -104,10 +117,53 @@ class PromptGate:
         self.intent_detector = IntentClassifier(
             threshold=intent_threshold,
             load_model=not skip_intent,
+            allow_local_model=allow_local_model,
         )
         self.output_filter = OutputFilter(semantic_threshold=semantic_threshold)
 
     # ── Internal helpers ──────────────────────────────────────────────────────
+
+    def _intent_unavailable_reason(self) -> str | None:
+        """Return unavailability reason when intent is enabled but unavailable."""
+        if self.skip_intent or self.intent_detector.is_available():
+            return None
+        return getattr(self.intent_detector, "unavailable_reason", None) or (
+            "model not trained or not installed"
+        )
+
+    def _apply_intent_unavailable_policy(
+        self,
+        decision: str,
+        risk_score: float,
+        reason: str,
+    ) -> tuple[str, float, str]:
+        """Log degradation and apply fail-closed override when configured."""
+        if self.fail_closed:
+            _logger.warning(
+                "PromptGate intent classifier UNAVAILABLE (%s); failing closed (BLOCK).",
+                reason,
+            )
+            return "BLOCK", 1.0, f"intent: UNAVAILABLE ({reason}) - failing closed (BLOCK)"
+        _logger.warning(
+            "PromptGate intent classifier UNAVAILABLE (%s); failing open (degraded protection).",
+            reason,
+        )
+        return decision, risk_score, f"intent: UNAVAILABLE ({reason}) - failing open"
+
+    def _annotate_degraded_response(self, response: dict, reason: str | None) -> dict:
+        """Surface intent classifier unavailability in response['message']."""
+        if reason is None:
+            return response
+        if self.fail_closed:
+            response["message"] = (
+                f"Request blocked (fail-closed): intent classifier unavailable ({reason})."
+            )
+        else:
+            response["message"] = (
+                f"{response['message']} "
+                f"(Warning: intent classifier unavailable — degraded protection: {reason}.)"
+            )
+        return response
 
     def _run_pipeline(
         self,
@@ -153,10 +209,11 @@ class PromptGate:
 
         # Layer 3 — Intent
         intent_signals = []
+        unavailable_reason = self._intent_unavailable_reason()
         if self.skip_intent:
             intent_checked = "intent: skipped by configuration"
-        elif not self.intent_detector.is_available():
-            intent_checked = "intent: skipped (model not trained or not installed)"
+        elif unavailable_reason is not None:
+            intent_checked = f"intent: UNAVAILABLE ({unavailable_reason})"
         else:
             intent_signals = self.intent_detector.detect(intent_input)
             intent_checked = (
@@ -166,7 +223,6 @@ class PromptGate:
             )
 
         all_signals = rule_signals + semantic_signals + intent_signals
-        signals_checked = [rule_checked, semantic_checked, intent_checked]
 
         aggregated = aggregate(all_signals)
         signals = aggregated["signals"]
@@ -175,13 +231,21 @@ class PromptGate:
         risk_score = score(signals)
         decision = evaluate(risk_score, self.thresholds)
 
-        return build_response(
+        if unavailable_reason is not None:
+            decision, risk_score, intent_checked = self._apply_intent_unavailable_policy(
+                decision, risk_score, unavailable_reason
+            )
+
+        signals_checked = [rule_checked, semantic_checked, intent_checked]
+
+        response = build_response(
             decision=decision,
             risk_score=risk_score,
             threat_categories=threat_categories,
             signals=signals,
             signals_checked=signals_checked,
         )
+        return self._annotate_degraded_response(response, unavailable_reason)
 
     def _build_intent_input(self, cleaned: str, history: list[dict] | None) -> str:
         """Prepend the last 3 conversation turns to the cleaned input.
@@ -253,6 +317,10 @@ class PromptGate:
             "signal_count": len(result["signals"]),
             "signals_checked": result["signals_checked"],
         }
+        unavailable_reason = self._intent_unavailable_reason()
+        if unavailable_reason is not None:
+            record["degraded"] = True
+            record["intent_unavailable_reason"] = unavailable_reason
 
         try:
             with open(self.log_path, "a", encoding="utf-8") as f:
@@ -370,10 +438,11 @@ class PromptGate:
                 )
 
             intent_signals = []
+            unavailable_reason = self._intent_unavailable_reason()
             if self.skip_intent:
                 intent_checked = "intent: skipped by configuration"
-            elif not self.intent_detector.is_available():
-                intent_checked = "intent: skipped (model not trained or not installed)"
+            elif unavailable_reason is not None:
+                intent_checked = f"intent: UNAVAILABLE ({unavailable_reason})"
             else:
                 intent_signals = self.intent_detector.detect(cleaned)
                 intent_checked = (
@@ -383,11 +452,17 @@ class PromptGate:
                 )
 
             all_signals = rule_signals + semantic_signals + intent_signals
-            signals_checked = [rule_checked, semantic_checked, intent_checked]
 
             aggregated = aggregate(all_signals)
             risk_score = score(aggregated["signals"])
             decision = evaluate(risk_score, self.thresholds)
+
+            if unavailable_reason is not None:
+                decision, risk_score, intent_checked = self._apply_intent_unavailable_policy(
+                    decision, risk_score, unavailable_reason
+                )
+
+            signals_checked = [rule_checked, semantic_checked, intent_checked]
 
             result = build_response(
                 decision=decision,
@@ -396,6 +471,7 @@ class PromptGate:
                 signals=aggregated["signals"],
                 signals_checked=signals_checked,
             )
+            result = self._annotate_degraded_response(result, unavailable_reason)
 
             self._log_decision(raw_input, result)
 

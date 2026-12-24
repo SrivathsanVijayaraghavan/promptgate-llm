@@ -38,6 +38,7 @@ Run scripts/train_intent_classifier.py to produce a local model directory
 (useful for development or before the first publish to the Hub).
 """
 
+import os
 import warnings
 from pathlib import Path
 from typing import Any
@@ -73,8 +74,10 @@ _HF_MODEL_METADATA_REL = Path(".cache") / "huggingface" / "download" / "model.sa
 _REVISION_SENTINEL_NAME = ".promptgate_revision"
 
 # Local override — where scripts/train_intent_classifier.py saves the model.
-# Checked first so a freshly trained or custom model always takes priority.
+# Only used when the caller explicitly opts in via allow_local_model=True
+# or PROMPTGATE_ALLOW_LOCAL_MODEL=1 (never loaded just because it exists).
 _MODEL_DIR_CWD = Path.cwd() / "models" / "intent_classifier"
+_LOCAL_MODEL_ENV_VAR = "PROMPTGATE_ALLOW_LOCAL_MODEL"
 
 # Persistent cache for the Hub-downloaded model. Survives across virtualenvs
 # and projects — downloaded once per machine, reused forever after.
@@ -113,6 +116,7 @@ class IntentClassifier:
         self,
         threshold: float = _PROB_THRESHOLD,
         load_model: bool = True,
+        allow_local_model: bool = False,
     ) -> None:
         """Load the fine-tuned intent classifier.
 
@@ -122,25 +126,33 @@ class IntentClassifier:
                        of more false positives.
             load_model: If False, skip all cache inspection, Hub downloads,
                         and model loading (used when skip_intent=True).
+            allow_local_model: If True (or if PROMPTGATE_ALLOW_LOCAL_MODEL is
+                               set to 1/true/yes), allow loading a local
+                               override from ./models/intent_classifier/.
+                               Defaults to False to avoid accidental/untrusted
+                               loading from the current working directory.
         """
         self.threshold = threshold
         self._available = False
         self._classifier = None
+        self.unavailable_reason: str | None = None
 
         if not load_model:
             return
 
         if _IMPORT_ERROR is not None:
+            self.unavailable_reason = f"transformers not installed: {_IMPORT_ERROR}"
             warnings.warn(
-                f"IntentClassifier: transformers not installed: {_IMPORT_ERROR}. "
+                f"IntentClassifier: {_IMPORT_ERROR}. "
                 "Intent detection disabled.",
                 RuntimeWarning,
                 stacklevel=2,
             )
             return
 
-        # 1. Local override — freshly trained or custom model.
-        if _MODEL_DIR_CWD.is_dir():
+        # 1. Local override — ONLY if explicitly opted in by arg or env var.
+        use_local = self._local_model_opted_in(allow_local_model)
+        if use_local and _MODEL_DIR_CWD.is_dir():
             model_dir = _MODEL_DIR_CWD
 
         # 2. Already-downloaded Hub model in the persistent cache, if it matches
@@ -162,14 +174,18 @@ class IntentClassifier:
                 )
             model_dir = self._download_from_hub()
             if model_dir is None:
+                self.unavailable_reason = (
+                    f"model not cached at pinned revision {HF_MODEL_REVISION[:10]} "
+                    f"and download from '{HF_MODEL_REPO}' failed or is unavailable"
+                )
                 warnings.warn(
-                    f"IntentClassifier: model not found at '{_MODEL_DIR_CWD}', "
-                    f"not cached at pinned revision '{HF_MODEL_REVISION}' in "
-                    f"'{_MODEL_CACHE_DIR}', and download from '{HF_MODEL_REPO}' "
-                    "failed or is unavailable. "
+                    f"IntentClassifier: not cached at pinned revision "
+                    f"'{HF_MODEL_REVISION}' in '{_MODEL_CACHE_DIR}', and "
+                    f"download from '{HF_MODEL_REPO}' failed or is unavailable. "
                     "Intent detection disabled. To use this layer, either "
-                    "ensure network access to huggingface.co, or run "
-                    "scripts/train_intent_classifier.py to produce a local model.",
+                    "ensure network access to huggingface.co, or explicitly "
+                    "opt in to a local model via allow_local_model=True / "
+                    f"{_LOCAL_MODEL_ENV_VAR}=1.",
                     RuntimeWarning,
                     stacklevel=2,
                 )
@@ -184,13 +200,26 @@ class IntentClassifier:
                 max_length=512,
             )
             self._available = True
+            self.unavailable_reason = None
         except Exception as exc:
+            self.unavailable_reason = f"failed to load model from '{model_dir}': {exc}"
             warnings.warn(
                 f"IntentClassifier: failed to load model from '{model_dir}': {exc}. "
                 "Intent detection disabled. Run scripts/train_intent_classifier.py.",
                 RuntimeWarning,
                 stacklevel=2,
             )
+
+    @staticmethod
+    def _local_model_opted_in(allow_local_model: bool) -> bool:
+        """Return True only when local cwd model loading is explicitly enabled."""
+        if allow_local_model:
+            return True
+        return os.environ.get(_LOCAL_MODEL_ENV_VAR, "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
 
     @staticmethod
     def _read_cached_revision(cache_dir: Path) -> str | None:
