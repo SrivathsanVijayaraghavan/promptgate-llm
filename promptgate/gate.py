@@ -162,6 +162,31 @@ class PromptGate:
         )
         return decision, risk_score, f"intent: UNAVAILABLE ({reason}) - failing open"
 
+    def _apply_non_intent_cap(
+        self,
+        decision: str,
+        intent_signals: list,
+        unavailable_reason: str | None,
+        intent_checked: str,
+    ) -> tuple[str, str]:
+        """Cap rule/semantic-only decisions at FLAG when the classifier is active.
+
+        When the intent classifier is enabled and available but emits no
+        injection signal, rule and semantic layers alone can raise at most FLAG.
+        When the classifier is skipped or unavailable, existing behavior is kept.
+        """
+        if (
+            not self.skip_intent
+            and unavailable_reason is None
+            and not intent_signals
+            and decision in ("REVIEW", "BLOCK")
+        ):
+            return (
+                "FLAG",
+                f"{intent_checked} (capped non-intent {decision} at FLAG)",
+            )
+        return decision, intent_checked
+
     def _annotate_degraded_response(self, response: dict, reason: str | None) -> dict:
         """Surface intent classifier unavailability in response['message']."""
         if reason is None:
@@ -246,6 +271,10 @@ class PromptGate:
         if unavailable_reason is not None:
             decision, risk_score, intent_checked = self._apply_intent_unavailable_policy(
                 decision, risk_score, unavailable_reason
+            )
+        else:
+            decision, intent_checked = self._apply_non_intent_cap(
+                decision, intent_signals, unavailable_reason, intent_checked
             )
 
         signals_checked = [rule_checked, semantic_checked, intent_checked]
@@ -484,6 +513,10 @@ class PromptGate:
             if unavailable_reason is not None:
                 decision, risk_score, intent_checked = self._apply_intent_unavailable_policy(
                     decision, risk_score, unavailable_reason
+                )
+            else:
+                decision, intent_checked = self._apply_non_intent_cap(
+                    decision, intent_signals, unavailable_reason, intent_checked
                 )
 
             signals_checked = [rule_checked, semantic_checked, intent_checked]
