@@ -101,7 +101,10 @@ class PromptGate:
         self.on_error = on_error
         self.rule_detector = RuleBasedDetector()
         self.semantic_detector = SemanticDetector(threshold=semantic_threshold)
-        self.intent_detector = IntentClassifier(threshold=intent_threshold)
+        self.intent_detector = IntentClassifier(
+            threshold=intent_threshold,
+            load_model=not skip_intent,
+        )
         self.output_filter = OutputFilter(semantic_threshold=semantic_threshold)
 
     # ── Internal helpers ──────────────────────────────────────────────────────

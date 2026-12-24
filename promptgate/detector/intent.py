@@ -54,6 +54,24 @@ except ImportError as exc:
 # Published once via: huggingface-cli upload <repo> models/intent_classifier
 HF_MODEL_REPO = "srivathsan-vijayaraghavan/promptgate-intent-classifier"
 
+# Pinned Hub commit SHA (v4 multilingual model). Pinning prevents silent
+# upstream drift and lets us detect stale local caches on startup.
+HF_MODEL_REVISION = "d7b34b49a255c9cf07dbb956ffd7b6e1f9f3df12"
+
+# Download only files required for inference (never training checkpoints/).
+_INFERENCE_ALLOW_PATTERNS = [
+    "config.json",
+    "model.safetensors",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "vocab.txt",
+]
+
+# Metadata files used to determine which Hub revision is cached locally.
+_HF_MODEL_METADATA_REL = Path(".cache") / "huggingface" / "download" / "model.safetensors.metadata"
+_REVISION_SENTINEL_NAME = ".promptgate_revision"
+
 # Local override — where scripts/train_intent_classifier.py saves the model.
 # Checked first so a freshly trained or custom model always takes priority.
 _MODEL_DIR_CWD = Path.cwd() / "models" / "intent_classifier"
@@ -91,17 +109,26 @@ class IntentClassifier:
     directory does not exist.
     """
 
-    def __init__(self, threshold: float = _PROB_THRESHOLD) -> None:
+    def __init__(
+        self,
+        threshold: float = _PROB_THRESHOLD,
+        load_model: bool = True,
+    ) -> None:
         """Load the fine-tuned intent classifier.
 
         Args:
             threshold: Minimum INJECTION class probability to emit a signal.
                        Default 0.70. Lower values increase recall at the cost
                        of more false positives.
+            load_model: If False, skip all cache inspection, Hub downloads,
+                        and model loading (used when skip_intent=True).
         """
         self.threshold = threshold
         self._available = False
         self._classifier = None
+
+        if not load_model:
+            return
 
         if _IMPORT_ERROR is not None:
             warnings.warn(
@@ -116,18 +143,30 @@ class IntentClassifier:
         if _MODEL_DIR_CWD.is_dir():
             model_dir = _MODEL_DIR_CWD
 
-        # 2. Already-downloaded Hub model in the persistent cache.
-        elif _MODEL_CACHE_DIR.is_dir():
+        # 2. Already-downloaded Hub model in the persistent cache, if it matches
+        #    the pinned HF_MODEL_REVISION.
+        elif _MODEL_CACHE_DIR.is_dir() and self._is_cache_current(_MODEL_CACHE_DIR):
             model_dir = _MODEL_CACHE_DIR
 
-        # 3. Not found locally — try downloading from the Hub into the cache.
+        # 3. Missing or stale cache — download the pinned revision from the Hub
+        #    (inference files only, no checkpoints/).
         else:
+            if _MODEL_CACHE_DIR.is_dir():
+                cached_rev = self._read_cached_revision(_MODEL_CACHE_DIR)
+                warnings.warn(
+                    f"IntentClassifier: cached model at '{_MODEL_CACHE_DIR}' has "
+                    f"revision {cached_rev!r} (expected {HF_MODEL_REVISION!r}); "
+                    "re-downloading pinned revision.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             model_dir = self._download_from_hub()
             if model_dir is None:
                 warnings.warn(
                     f"IntentClassifier: model not found at '{_MODEL_DIR_CWD}', "
-                    f"not cached at '{_MODEL_CACHE_DIR}', and download from "
-                    f"'{HF_MODEL_REPO}' failed or is unavailable. "
+                    f"not cached at pinned revision '{HF_MODEL_REVISION}' in "
+                    f"'{_MODEL_CACHE_DIR}', and download from '{HF_MODEL_REPO}' "
+                    "failed or is unavailable. "
                     "Intent detection disabled. To use this layer, either "
                     "ensure network access to huggingface.co, or run "
                     "scripts/train_intent_classifier.py to produce a local model.",
@@ -154,9 +193,35 @@ class IntentClassifier:
             )
 
     @staticmethod
+    def _read_cached_revision(cache_dir: Path) -> str | None:
+        """Read the Hub commit SHA recorded in a local cache directory."""
+        hf_meta = cache_dir / _HF_MODEL_METADATA_REL
+        if hf_meta.is_file():
+            try:
+                lines = hf_meta.read_text(encoding="utf-8").strip().splitlines()
+                if lines and lines[0].strip():
+                    return lines[0].strip()
+            except OSError:
+                pass
+        sentinel = cache_dir / _REVISION_SENTINEL_NAME
+        if sentinel.is_file():
+            try:
+                val = sentinel.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+            except OSError:
+                pass
+        return None
+
+    @classmethod
+    def _is_cache_current(cls, cache_dir: Path) -> bool:
+        """Return True iff cache_dir matches the pinned HF_MODEL_REVISION."""
+        return cls._read_cached_revision(cache_dir) == HF_MODEL_REVISION
+
+    @staticmethod
     def _download_from_hub() -> "Path | None":
-        """Download the fine-tuned classifier from HF_MODEL_REPO into the
-        local cache directory.
+        """Download the pinned fine-tuned classifier (inference files only)
+        from HF_MODEL_REPO into the local cache directory.
 
         Returns:
             The cache directory Path on success, or None if huggingface_hub
@@ -173,9 +238,19 @@ class IntentClassifier:
             _MODEL_CACHE_DIR.parent.mkdir(parents=True, exist_ok=True)
             snapshot_download(
                 repo_id=HF_MODEL_REPO,
+                revision=HF_MODEL_REVISION,
                 local_dir=str(_MODEL_CACHE_DIR),
+                allow_patterns=_INFERENCE_ALLOW_PATTERNS,
             )
-            return _MODEL_CACHE_DIR if _MODEL_CACHE_DIR.is_dir() else None
+            if not _MODEL_CACHE_DIR.is_dir():
+                return None
+            try:
+                (_MODEL_CACHE_DIR / _REVISION_SENTINEL_NAME).write_text(
+                    HF_MODEL_REVISION + "\n", encoding="utf-8"
+                )
+            except OSError:
+                pass
+            return _MODEL_CACHE_DIR
         except Exception:
             # Any failure (offline, repo missing, auth, disk) — degrade
             # gracefully rather than raising during PromptGate() construction.

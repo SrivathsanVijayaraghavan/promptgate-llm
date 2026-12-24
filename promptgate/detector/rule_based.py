@@ -4,6 +4,10 @@ from pathlib import Path
 
 from promptgate.config import SIGNAL_SEVERITIES, SIGNAL_TO_CATEGORY
 
+# Pattern files reserved for output-side regex screening (OutputFilter) —
+# must never be loaded as literal substrings into the input detector.
+_EXCLUDED_INPUT_FILES = frozenset({"output_leaks.txt"})
+
 
 class RuleBasedDetector:
     """Load pattern files and detect risk signals via substring matching.
@@ -60,6 +64,8 @@ class RuleBasedDetector:
             return records
 
         for pattern_file in sorted(self.patterns_dir.glob("*.txt")):
+            if pattern_file.name in _EXCLUDED_INPUT_FILES:
+                continue
             current_signal: str | None = None
 
             with pattern_file.open(encoding="utf-8") as fh:
