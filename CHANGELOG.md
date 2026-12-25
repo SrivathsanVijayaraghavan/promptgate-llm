@@ -7,7 +7,8 @@
 - Higher memory usage: **~1.9 GB** peak RAM on CPU (`1,940.9 MB`, up from `650.7 MB` for legacy DistilBERT).
 - Slower CPU inference, especially on long inputs: `763.4 ms` median / `769.7 ms` p95 on long inputs (~635 tokens, up from `169.8 ms` / `180.1 ms` for legacy DistilBERT); short inputs `34.8 ms` median / `40.6 ms` p95 (up from `14.2 ms` / `19.5 ms`).
 - Local `./models/intent_classifier/` models are no longer auto-loaded. Users must explicitly opt in via `allow_local_model=True` or `PROMPTGATE_ALLOW_LOCAL_MODEL=1` (also `--allow-local-model` in `injectionbench`).
-- When the intent classifier is enabled and available but emits no injection signal, rule-based and semantic signals alone can now raise **at most `FLAG`** (classifier hits still `BLOCK`; skipped/unavailable classifier keeps prior behavior). Note: `PromptGateMiddleware` passes `FLAG` through by default (`flag_action="allow"`).
+- When the intent classifier is enabled and available but emits no injection signal, rule-based and semantic signals alone can now raise **at most `FLAG`** (classifier hits still `BLOCK`; skipped/unavailable classifier keeps prior behavior). A capped `FLAG` can still carry a high `confidence` score (up to `1.00`) reflecting the underlying rule/semantic signal score. Note: `PromptGateMiddleware` passes `FLAG` through by default (`flag_action="allow"`).
+- Scope clarification: PromptGate detects **prompt injection** and is **not** a malicious-code or insecure-coding filter.
 
 ### Added
 - Pluggable pinned intent classifier backends: `horizon` (default, threshold `0.50`, sliding window `2048/512`), `piguard` (`leolee99/PIGuard` @ `dd78b24e330193a22d2293ac66922dd4f982f563`, opt-in requiring explicit `trust_remote_code=True` with pinned `code_revision`), and `legacy` (DistilBERT v4 @ `d7b34b49a2`, threshold `0.70`).

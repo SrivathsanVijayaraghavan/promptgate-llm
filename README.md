@@ -153,6 +153,8 @@ user_input
 | 0.55 – 0.74 | REVIEW |
 | 0.75 – 1.00 | BLOCK |
 
+When the intent classifier is enabled and available but emits no injection signal, rule-based and semantic signals alone are capped at `FLAG`. **A capped `FLAG` can still carry a high `confidence` score** (up to `1.00`), because `confidence` reports the underlying accumulated signal score. `PromptGateMiddleware` passes `FLAG` through by default (`flag_action="allow"`).
+
 Override thresholds per instance:
 
 ```python
@@ -439,6 +441,8 @@ gate = PromptGate(skip_semantic=True, skip_intent=True)
 ## What PromptGate Does Not Do
 
 This section is intentional. A security-literate reader respects an honest scope statement.
+
+**Malicious or insecure code filtering** — PromptGate detects **prompt injection**, not malicious code generation or insecure programming requests (for example, requests to bypass input validation or write exploits). Use dedicated code-security / safety moderation tools for that threat model.
 
 **Instruction/data separation** — PromptGate does not enforce structural separation between system instructions and user data. This is an architectural decision that belongs in how you construct your prompts. Recommended pattern:
 
