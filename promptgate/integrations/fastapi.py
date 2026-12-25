@@ -15,7 +15,7 @@ Usage::
         PromptGateMiddleware,
         gate=PromptGate(),
         input_fields=["message", "prompt", "query", "messages[].content"],
-        skip_roles=["system", "assistant"],
+        skip_roles=(),  # default: screen ALL roles (request bodies are untrusted)
         block_status_code=403,
         review_action="allow",
         flag_action="allow",
@@ -32,11 +32,14 @@ Design notes:
 - Non-JSON requests pass through without screening (no crash).
 - Requests with missing or non-string/non-text-list fields pass through
   without screening (graceful degradation — missing field = no signal).
-- For ``messages[]`` entries, default behavior skips only ``skip_roles``
-  (``("system", "assistant")``) so ``user``, ``tool``, ``function``,
-  missing/blank, and unexpected roles are all screened fail-safe. Passing
-  ``screen_roles`` switches to an explicit allowlist (missing/blank roles
-  are still screened).
+- For ``messages[]`` entries, ALL roles (including ``system``, ``assistant``,
+  ``developer``, ``user``, ``tool``, ``function``, missing/blank, and
+  unexpected roles) are screened by default because HTTP request bodies are
+  untrusted. Developers may explicitly opt out roles via ``skip_roles``, or
+  switch to an explicit allowlist via ``screen_roles`` (missing/blank roles
+  are still screened). **Risk:** any role listed in ``skip_roles`` can be
+  forged by an HTTP client to bypass screening unless stripped/overwritten
+  server-side.
 - For list-type message ``content``, every ``str`` item and every
   ``{"type": "text" | "input_text", "text": "..."}`` part is screened.
 - Body is read once, buffered, and re-injected so the route handler
@@ -53,8 +56,9 @@ Performance & conversation history note:
   conversation until removed or replaced.
 
 Not screened (known limitations):
-- ``messages[]`` roles in ``skip_roles`` (default: ``system``, ``assistant``).
-  Note: ``developer`` is screened by default unless added to ``skip_roles``.
+- Any ``messages[]`` role explicitly added to ``skip_roles`` (empty by
+  default — skipping a role in an untrusted HTTP body creates a bypass
+  unless the server overwrites that role).
 - Image and audio parts inside list-type content (e.g. ``image_url``,
   ``input_audio``, ``audio``).
 - Non-JSON bodies (multipart/form-data, URL-encoded forms, plain text),
@@ -93,7 +97,10 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
             When ``None`` (default), all roles except ``skip_roles`` are
             screened. Missing/blank/non-string roles are always screened.
         skip_roles: Roles skipped inside ``messages[]`` when ``screen_roles``
-            is ``None``. Defaults to ``("system", "assistant")``.
+            is ``None``. Defaults to ``()`` (screen ALL roles because HTTP
+            request bodies are untrusted). **Risk:** any role opted out via
+            ``skip_roles`` can be forged by a client to bypass screening
+            unless enforced server-side.
         block_status_code: HTTP status code returned when a request is
             blocked. Defaults to 403.
         review_action: What to do when ``check()`` returns REVIEW.
@@ -114,7 +121,7 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
         gate,
         input_fields: Sequence[str] = ("message", "prompt", "query", "messages[].content"),
         screen_roles: Sequence[str] | None = None,
-        skip_roles: Sequence[str] = ("system", "assistant"),
+        skip_roles: Sequence[str] = (),
         block_status_code: int = 403,
         review_action: str = "allow",
         flag_action: str = "allow",

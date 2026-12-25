@@ -43,8 +43,12 @@ Performance & conversation history note:
   replaced.
 
 Not screened (known limitations):
-- Roles in ``skip_roles`` (default: ``system``, ``assistant``). Note:
-  ``developer`` is screened by default unless added to ``skip_roles``.
+- Roles in ``skip_roles`` (default: ``system``, ``assistant``). **Trust
+  assumption:** this default assumes ``system`` and ``assistant`` messages
+  are constructed by the application itself, not passed straight through
+  from untrusted user input. If callers can supply those roles, pass
+  ``skip_roles=()``. Note: ``developer`` is screened by default unless
+  added to ``skip_roles``.
 - Image and audio parts inside list-type ``content`` (e.g. ``image_url``,
   ``input_audio``, ``audio``).
 - Tool call ``arguments`` / ``function_call`` payloads.
@@ -78,7 +82,9 @@ class PromptGateOpenAI:
         non-string roles are always screened.
     skip_roles:
         Roles skipped when ``screen_roles`` is ``None``. Defaults to
-        ``("system", "assistant")``.
+        ``("system", "assistant")``. Assumes ``system`` and ``assistant``
+        messages come from the application, not untrusted user input; pass
+        ``skip_roles=()`` if callers control those roles.
     """
 
     def __init__(

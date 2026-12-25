@@ -315,7 +315,7 @@ app.add_middleware(
     PromptGateMiddleware,
     gate=PromptGate(),
     input_fields=["message", "prompt", "query", "messages[].content"],  # dot-paths, wildcard lists & text parts supported
-    skip_roles=["system", "assistant"],  # missing/blank/unexpected roles are still screened fail-safe
+    skip_roles=(),  # default: screen ALL roles (HTTP request bodies are untrusted)
     block_status_code=403,
     review_action="allow",   # "allow" | "block"
     flag_action="allow",     # "allow" | "block"
@@ -332,7 +332,9 @@ On BLOCK, the middleware returns a JSON response with `blocked, field, decision,
 
 **History re-scoring tradeoff:** Screening all `messages[]` entries re-scores old messages on every request, adding latency proportional to conversation length (notably on CPU with the default `horizon` model). One blocked message in history will keep blocking that conversation until removed or replaced.
 
-**Not screened by `PromptGateMiddleware`:** `messages[]` roles in `skip_roles` (default: `system`, `assistant`; `developer` is screened unless added to `skip_roles`); image and audio parts inside list-type `content` (`image_url`, `input_audio`, `audio`); non-JSON bodies (`multipart/form-data`, form-encoded, plain text), query/path params, and headers; unconfigured nested keys; streaming/SSE responses (`screen_output=True` checks only the first non-empty key among `response`/`message`/`content`/`text`/`output` in JSON); and `FLAG`/`REVIEW` pass through by default.
+**Role opt-out risk:** HTTP request bodies are untrusted, so `PromptGateMiddleware` screens **all** `messages[]` roles by default (`skip_roles=()`). If you explicitly opt roles out with `skip_roles`, an attacker can forge those roles in the JSON body to bypass screening unless your server overwrites or strips them.
+
+**Not screened by `PromptGateMiddleware`:** any `messages[]` role explicitly passed in `skip_roles`; image and audio parts inside list-type `content` (`image_url`, `input_audio`, `audio`); non-JSON bodies (`multipart/form-data`, form-encoded, plain text), query/path params, and headers; unconfigured nested keys; streaming/SSE responses (`screen_output=True` checks only the first non-empty key among `response`/`message`/`content`/`text`/`output` in JSON); and `FLAG`/`REVIEW` pass through by default.
 
 ---
 
@@ -385,7 +387,7 @@ client = PromptGateOpenAI(
     openai_client=openai.OpenAI(api_key="..."),
     gate=PromptGate(),
     screen_outputs=True,
-    skip_roles=("system", "assistant"),  # default; missing/blank/unexpected roles are screened
+    skip_roles=("system", "assistant"),  # default; assumes app (not user) controls system & assistant
 )
 
 # Same API as openai.OpenAI — drop-in replacement
@@ -400,6 +402,8 @@ except PromptInjectionError:
 ```
 
 On BLOCK, the OpenAI API is **not called** — saving cost and latency. All messages not in `skip_roles` — including missing/blank/unexpected roles and every text part in list-type content — are screened.
+
+**Trust assumption:** The default `skip_roles=("system", "assistant")` assumes `system` and `assistant` messages come from the application itself, not from untrusted user input. Pass `skip_roles=()` if callers can supply those roles.
 
 **History re-scoring tradeoff:** Screening all messages re-scores old messages on every request, adding latency proportional to conversation length (notably on CPU with the default `horizon` model). One blocked message in history will keep blocking that conversation until removed or replaced.
 
