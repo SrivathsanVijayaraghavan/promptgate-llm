@@ -22,18 +22,30 @@ Usage::
         messages=[{"role": "user", "content": user_message}]
     )
 
-The wrapper screens the last user message in the ``messages`` list before
+The wrapper screens all messages whose ``role`` is in ``screen_roles``
+(default ``("user", "tool")``; ``system`` is skipped by default) before
 calling the OpenAI API. On BLOCK, ``PromptInjectionError`` is raised and
 the API is NOT called — saving cost and latency. If ``screen_outputs=True``,
 the response content is screened via ``check_output()`` after the API call.
 
 The original ``openai.ChatCompletion`` response object is returned unchanged
 on ALLOW — the wrapper is transparent to the caller.
+
+Not screened (known limitations):
+- Roles outside ``screen_roles`` (default: ``system``, ``developer``,
+  ``assistant``, ``function``).
+- Non-string / multimodal list ``content`` parts (e.g.
+  ``[{"type": "text", ...}]``, images, audio) — skipped safely without crashing.
+- Tool call ``arguments`` / ``function_call`` payloads.
+- Streaming responses (``stream=True``) when ``screen_outputs=True``.
+- Other OpenAI endpoints (only ``chat.completions.create`` is wrapped).
+- Input ``FLAG`` and ``REVIEW`` decisions pass through (only ``BLOCK`` raises
+  ``PromptInjectionError``).
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 
 class PromptGateOpenAI:
@@ -49,6 +61,9 @@ class PromptGateOpenAI:
     screen_outputs:
         If ``True``, run ``gate.check_output()`` on the first response
         choice's message content after each API call. Default ``False``.
+    screen_roles:
+        Message roles to screen before calling the API. Defaults to
+        ``("user", "tool")``. ``system`` messages are excluded by default.
     """
 
     def __init__(
@@ -56,48 +71,51 @@ class PromptGateOpenAI:
         openai_client: Any,
         gate: Any,
         screen_outputs: bool = False,
+        screen_roles: Sequence[str] = ("user", "tool"),
     ) -> None:
         self._client = openai_client
         self._gate = gate
         self._screen_outputs = screen_outputs
+        self._screen_roles = set(screen_roles)
         # Expose chat.completions.create as the primary wrapped surface
         self.chat = _ChatProxy(self)
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
     def _screen_input(self, messages: list[dict]) -> None:
-        """Extract and screen the last user message from ``messages``.
+        """Screen all messages whose role is in ``screen_roles``.
 
-        Only the last message with ``role == "user"`` is screened.  System
-        messages and assistant turns are trusted content controlled by the
-        developer.  If no user message is present, the call passes through
-        without screening.
+        By default screens every ``"user"`` and ``"tool"`` message with
+        non-empty string content. ``"system"`` messages (and other roles not
+        in ``screen_roles``) are skipped by default. Non-string content (e.g.,
+        multimodal lists) is skipped without crashing.
 
         Raises
         ------
         PromptInjectionError
-            If the last user message is classified as BLOCK by ``gate.check()``.
+            If any screened message is classified as BLOCK by ``gate.check()``.
         """
         from promptgate.integrations.exceptions import PromptInjectionError
 
-        last_user = None
-        for msg in reversed(messages):
-            if isinstance(msg, dict) and msg.get("role") == "user":
-                last_user = msg.get("content", "")
-                break
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            if role not in self._screen_roles:
+                continue
+            content = msg.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
 
-        if last_user is None:
-            return  # No user message — pass through
-
-        result = self._gate.check(last_user)
-        if result["decision"] == "BLOCK":
-            raise PromptInjectionError(
-                f"PromptGate blocked the input before calling the OpenAI API. "
-                f"Decision: {result['decision']}, "
-                f"confidence: {result['confidence']:.2f}, "
-                f"categories: {result['threat_categories']}",
-                gate_result=result,
-            )
+            result = self._gate.check(content)
+            if result["decision"] == "BLOCK":
+                raise PromptInjectionError(
+                    f"PromptGate blocked the input ({role} message) before calling the OpenAI API. "
+                    f"Decision: {result['decision']}, "
+                    f"confidence: {result['confidence']:.2f}, "
+                    f"categories: {result['threat_categories']}",
+                    gate_result=result,
+                )
 
     def _screen_output(self, response: Any) -> None:
         """Screen the first choice's message content via ``check_output()``.
@@ -157,8 +175,8 @@ class _CompletionsProxy:
         ----------
         messages:
             The messages list passed to the OpenAI chat completions API.
-            The last message with ``role == "user"`` is screened before
-            the API call.
+            All messages with roles in ``screen_roles`` (default: ``user``
+            and ``tool``) are screened before the API call.
         **kwargs:
             All remaining keyword arguments (``model``, ``temperature``,
             ``max_tokens``, etc.) are forwarded unchanged to the underlying
@@ -172,7 +190,7 @@ class _CompletionsProxy:
         Raises
         ------
         PromptInjectionError
-            If the last user message is BLOCK.  The API is not called.
+            If any screened message is BLOCK.  The API is not called.
         OutputScreeningError
             If ``screen_outputs=True`` and the response content is not ALLOW.
         """

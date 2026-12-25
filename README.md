@@ -314,7 +314,8 @@ app = FastAPI()
 app.add_middleware(
     PromptGateMiddleware,
     gate=PromptGate(),
-    input_fields=["message", "prompt", "query"],  # JSON body fields to screen
+    input_fields=["message", "prompt", "query", "messages[].content"],  # dot-paths & wildcard lists supported
+    screen_roles=["user", "tool"],  # messages[] roles screened; system skipped by default
     block_status_code=403,
     review_action="allow",   # "allow" | "block"
     flag_action="allow",     # "allow" | "block"
@@ -328,6 +329,8 @@ async def chat(body: dict):
 ```
 
 On BLOCK, the middleware returns a JSON response with `blocked, field, decision, confidence, risk_level, threat_categories, message` — the request never reaches the route handler.
+
+**Not screened by `PromptGateMiddleware`:** `messages[]` roles outside `screen_roles` (default: `system`, `developer`, `assistant`, `function`); multimodal/list `content` arrays; non-JSON bodies (`multipart/form-data`, form-encoded, plain text), query/path params, and headers; unconfigured nested keys; streaming/SSE responses (`screen_output=True` checks only the first non-empty key among `response`/`message`/`content`/`text`/`output` in JSON); and `FLAG`/`REVIEW` pass through by default.
 
 ---
 
@@ -380,6 +383,7 @@ client = PromptGateOpenAI(
     openai_client=openai.OpenAI(api_key="..."),
     gate=PromptGate(),
     screen_outputs=True,
+    screen_roles=("user", "tool"),  # default; system messages skipped
 )
 
 # Same API as openai.OpenAI — drop-in replacement
@@ -393,7 +397,9 @@ except PromptInjectionError:
     return "Request blocked."
 ```
 
-On BLOCK, the OpenAI API is **not called** — saving cost and latency.
+On BLOCK, the OpenAI API is **not called** — saving cost and latency. All messages with roles in `screen_roles` (default: `user` and `tool`) are screened.
+
+**Not screened by `PromptGateOpenAI`:** roles outside `screen_roles` (default: `system`, `developer`, `assistant`, `function`); multimodal/list `content` parts (images, audio, `[{"type": "text", ...}]` — skipped safely); tool call `arguments`/`function_call` payloads; streaming responses (`stream=True`) for output screening; non-`chat.completions.create` endpoints (e.g., `responses.create`, `embeddings.create`); and input `FLAG`/`REVIEW` decisions (only `BLOCK` raises `PromptInjectionError`).
 
 ---
 
