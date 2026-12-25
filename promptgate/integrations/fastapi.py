@@ -15,7 +15,7 @@ Usage::
         PromptGateMiddleware,
         gate=PromptGate(),
         input_fields=["message", "prompt", "query", "messages[].content"],
-        screen_roles=["user", "tool"],
+        skip_roles=["system", "assistant"],
         block_status_code=403,
         review_action="allow",
         flag_action="allow",
@@ -24,26 +24,39 @@ Usage::
 
 All existing routes work unchanged. PromptGate intercepts JSON request
 bodies, screens the configured fields (including dot-paths like
-``data.prompt`` and wildcard list paths like ``messages[].content``), and
-either blocks the request before it reaches the route handler or passes it
-through unmodified.
+``data.prompt``, wildcard list paths like ``messages[].content``, and every
+text part inside list-type message content), and either blocks the request
+before it reaches the route handler or passes it through unmodified.
 
 Design notes:
 - Non-JSON requests pass through without screening (no crash).
-- Requests with missing or non-string fields pass through without
-  screening (graceful degradation — missing field = no signal).
-- For ``messages[]`` entries, only roles in ``screen_roles`` (default
-  ``("user", "tool")``) are screened; ``system`` is skipped by default.
+- Requests with missing or non-string/non-text-list fields pass through
+  without screening (graceful degradation — missing field = no signal).
+- For ``messages[]`` entries, default behavior skips only ``skip_roles``
+  (``("system", "assistant")``) so ``user``, ``tool``, ``function``,
+  missing/blank, and unexpected roles are all screened fail-safe. Passing
+  ``screen_roles`` switches to an explicit allowlist (missing/blank roles
+  are still screened).
+- For list-type message ``content``, every ``str`` item and every
+  ``{"type": "text" | "input_text", "text": "..."}`` part is screened.
 - Body is read once, buffered, and re-injected so the route handler
   receives the original request unchanged.
 - screen_output=True reads the response body after the route handler
   returns, runs check_output(), and replaces the body with a JSON
   error if the output is not ALLOW.
 
+Performance & conversation history note:
+- Screening all ``messages[]`` entries re-scores old messages on every
+  request. Latency scales linearly with history length (notably on CPU
+  with the default ``horizon`` backend), and a single blocked message in
+  history will keep blocking every subsequent request containing that
+  conversation until removed or replaced.
+
 Not screened (known limitations):
-- ``messages[]`` roles outside ``screen_roles`` (default: ``system``,
-  ``developer``, ``assistant``, ``function``).
-- Multimodal / list ``content`` arrays (e.g. ``[{"type": "text", ...}]``).
+- ``messages[]`` roles in ``skip_roles`` (default: ``system``, ``assistant``).
+  Note: ``developer`` is screened by default unless added to ``skip_roles``.
+- Image and audio parts inside list-type content (e.g. ``image_url``,
+  ``input_audio``, ``audio``).
 - Non-JSON bodies (multipart/form-data, URL-encoded forms, plain text),
   URL query/path parameters, and HTTP headers.
 - Nested keys not explicitly listed in ``input_fields``.
@@ -72,11 +85,15 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
         gate: A configured ``PromptGate`` instance. Required.
         input_fields: JSON body field paths to screen on every request.
             Defaults to ``("message", "prompt", "query", "messages[].content")``.
-            Supports dot-paths (``"data.prompt"``) and wildcard list paths
-            (``"messages[].content"``, ``"items[].text"``).
+            Supports dot-paths (``"data.prompt"``), wildcard list paths
+            (``"messages[].content"``, ``"items[].text"``), and list-type
+            message content text parts.
             Fields not present in the body are silently skipped.
-        screen_roles: Roles to screen inside ``messages[]`` entries.
-            Defaults to ``("user", "tool")``. ``system`` is skipped by default.
+        screen_roles: Optional explicit role allowlist for ``messages[]``.
+            When ``None`` (default), all roles except ``skip_roles`` are
+            screened. Missing/blank/non-string roles are always screened.
+        skip_roles: Roles skipped inside ``messages[]`` when ``screen_roles``
+            is ``None``. Defaults to ``("system", "assistant")``.
         block_status_code: HTTP status code returned when a request is
             blocked. Defaults to 403.
         review_action: What to do when ``check()`` returns REVIEW.
@@ -96,7 +113,8 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
         app: ASGIApp,
         gate,
         input_fields: Sequence[str] = ("message", "prompt", "query", "messages[].content"),
-        screen_roles: Sequence[str] = ("user", "tool"),
+        screen_roles: Sequence[str] | None = None,
+        skip_roles: Sequence[str] = ("system", "assistant"),
         block_status_code: int = 403,
         review_action: str = "allow",
         flag_action: str = "allow",
@@ -105,11 +123,41 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.gate = gate
         self.input_fields = list(input_fields)
-        self.screen_roles = set(screen_roles)
+        self.screen_roles = set(screen_roles) if screen_roles is not None else None
+        self.skip_roles = set(skip_roles)
         self.block_status_code = block_status_code
         self.review_action = review_action
         self.flag_action = flag_action
         self.screen_output = screen_output
+
+    def _should_screen_role(self, role) -> bool:
+        """Fail-safe role check for ``messages[]`` entries."""
+        if not isinstance(role, str) or not role.strip():
+            return True
+        if self.screen_roles is not None:
+            return role in self.screen_roles
+        return role not in self.skip_roles
+
+    @staticmethod
+    def _extract_text_parts(value, base_path: str) -> list[tuple[str, str]]:
+        """Extract text strings from a scalar string or OpenAI-style part list."""
+        if isinstance(value, str):
+            return [(base_path, value)] if value.strip() else []
+        if isinstance(value, list):
+            parts: list[tuple[str, str]] = []
+            for idx, part in enumerate(value):
+                if isinstance(part, str) and part.strip():
+                    parts.append((f"{base_path}[{idx}]", part))
+                elif (
+                    isinstance(part, dict)
+                    and part.get("type") in ("text", "input_text")
+                    and isinstance(part.get("text"), str)
+                    and part["text"].strip()
+                ):
+                    parts.append((f"{base_path}[{idx}].text", part["text"]))
+                # Image/audio parts (image_url, input_audio, audio, etc.) stay unscreened.
+            return parts
+        return []
 
     def _extract_field_values(
         self,
@@ -120,9 +168,7 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
     ) -> list[tuple[str, str]]:
         """Recursively extract ``(concrete_path, string_value)`` pairs."""
         if not parts:
-            if isinstance(obj, str) and obj.strip():
-                return [(prefix, obj)]
-            return []
+            return self._extract_text_parts(obj, prefix)
 
         if not isinstance(obj, dict):
             return []
@@ -145,8 +191,7 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
                 if (
                     apply_roles
                     and isinstance(item, dict)
-                    and "role" in item
-                    and item.get("role") not in self.screen_roles
+                    and not self._should_screen_role(item.get("role"))
                 ):
                     continue
                 item_path = f"{path}[{idx}]"
@@ -154,15 +199,13 @@ class PromptGateMiddleware(BaseHTTPMiddleware):
                     extracted.extend(
                         self._extract_field_values(item, rest, item_path, role_filter=apply_roles)
                     )
-                elif isinstance(item, str) and item.strip():
-                    extracted.append((item_path, item))
+                else:
+                    extracted.extend(self._extract_text_parts(item, item_path))
             return extracted
 
         if rest:
             return self._extract_field_values(value, rest, path, role_filter=role_filter)
-        if isinstance(value, str) and value.strip():
-            return [(path, value)]
-        return []
+        return self._extract_text_parts(value, path)
 
     def _should_block(self, decision: str) -> bool:
         """Return True if this decision should result in a blocked response."""

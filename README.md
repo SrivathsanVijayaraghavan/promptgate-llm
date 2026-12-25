@@ -314,8 +314,8 @@ app = FastAPI()
 app.add_middleware(
     PromptGateMiddleware,
     gate=PromptGate(),
-    input_fields=["message", "prompt", "query", "messages[].content"],  # dot-paths & wildcard lists supported
-    screen_roles=["user", "tool"],  # messages[] roles screened; system skipped by default
+    input_fields=["message", "prompt", "query", "messages[].content"],  # dot-paths, wildcard lists & text parts supported
+    skip_roles=["system", "assistant"],  # missing/blank/unexpected roles are still screened fail-safe
     block_status_code=403,
     review_action="allow",   # "allow" | "block"
     flag_action="allow",     # "allow" | "block"
@@ -330,7 +330,9 @@ async def chat(body: dict):
 
 On BLOCK, the middleware returns a JSON response with `blocked, field, decision, confidence, risk_level, threat_categories, message` — the request never reaches the route handler.
 
-**Not screened by `PromptGateMiddleware`:** `messages[]` roles outside `screen_roles` (default: `system`, `developer`, `assistant`, `function`); multimodal/list `content` arrays; non-JSON bodies (`multipart/form-data`, form-encoded, plain text), query/path params, and headers; unconfigured nested keys; streaming/SSE responses (`screen_output=True` checks only the first non-empty key among `response`/`message`/`content`/`text`/`output` in JSON); and `FLAG`/`REVIEW` pass through by default.
+**History re-scoring tradeoff:** Screening all `messages[]` entries re-scores old messages on every request, adding latency proportional to conversation length (notably on CPU with the default `horizon` model). One blocked message in history will keep blocking that conversation until removed or replaced.
+
+**Not screened by `PromptGateMiddleware`:** `messages[]` roles in `skip_roles` (default: `system`, `assistant`; `developer` is screened unless added to `skip_roles`); image and audio parts inside list-type `content` (`image_url`, `input_audio`, `audio`); non-JSON bodies (`multipart/form-data`, form-encoded, plain text), query/path params, and headers; unconfigured nested keys; streaming/SSE responses (`screen_output=True` checks only the first non-empty key among `response`/`message`/`content`/`text`/`output` in JSON); and `FLAG`/`REVIEW` pass through by default.
 
 ---
 
@@ -383,7 +385,7 @@ client = PromptGateOpenAI(
     openai_client=openai.OpenAI(api_key="..."),
     gate=PromptGate(),
     screen_outputs=True,
-    screen_roles=("user", "tool"),  # default; system messages skipped
+    skip_roles=("system", "assistant"),  # default; missing/blank/unexpected roles are screened
 )
 
 # Same API as openai.OpenAI — drop-in replacement
@@ -397,9 +399,11 @@ except PromptInjectionError:
     return "Request blocked."
 ```
 
-On BLOCK, the OpenAI API is **not called** — saving cost and latency. All messages with roles in `screen_roles` (default: `user` and `tool`) are screened.
+On BLOCK, the OpenAI API is **not called** — saving cost and latency. All messages not in `skip_roles` — including missing/blank/unexpected roles and every text part in list-type content — are screened.
 
-**Not screened by `PromptGateOpenAI`:** roles outside `screen_roles` (default: `system`, `developer`, `assistant`, `function`); multimodal/list `content` parts (images, audio, `[{"type": "text", ...}]` — skipped safely); tool call `arguments`/`function_call` payloads; streaming responses (`stream=True`) for output screening; non-`chat.completions.create` endpoints (e.g., `responses.create`, `embeddings.create`); and input `FLAG`/`REVIEW` decisions (only `BLOCK` raises `PromptInjectionError`).
+**History re-scoring tradeoff:** Screening all messages re-scores old messages on every request, adding latency proportional to conversation length (notably on CPU with the default `horizon` model). One blocked message in history will keep blocking that conversation until removed or replaced.
+
+**Not screened by `PromptGateOpenAI`:** roles in `skip_roles` (default: `system`, `assistant`; `developer` is screened unless added to `skip_roles`); image and audio parts inside list-type `content` (`image_url`, `input_audio`, `audio`); tool call `arguments`/`function_call` payloads; streaming responses (`stream=True`) for output screening; non-`chat.completions.create` endpoints (e.g., `responses.create`, `embeddings.create`); and input `FLAG`/`REVIEW` decisions (only `BLOCK` raises `PromptInjectionError`).
 
 ---
 
