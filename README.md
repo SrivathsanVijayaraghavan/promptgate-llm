@@ -8,7 +8,7 @@
 PromptGate is a **risk classifier**, not a content filter. It accumulates explainable signals across three detection layers and applies configurable policy thresholds. Every decision is auditable: you always know which signals fired, why, and with what confidence.
 
 [![PyPI](https://img.shields.io/pypi/v/promptgate-llm)](https://pypi.org/project/promptgate-llm/)
-[![Tests](https://img.shields.io/badge/tests-335%20passing-brightgreen)](https://github.com/SrivathsanVijayaraghavan/promptgate-llm)
+[![Tests](https://img.shields.io/badge/tests-336%20passing-brightgreen)](https://github.com/SrivathsanVijayaraghavan/promptgate-llm)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **[Live demo →](https://huggingface.co/spaces/srivathsan-vijayaraghavan/promptgate-demo)**
@@ -44,7 +44,7 @@ Evaluated on `deepset/prompt-injections` (176 attacks + benign samples, legacy m
 | False positive rate | **1.3%** |
 | Intent classifier F1 (INJECTION class) | **0.97** |
 
-335 tests passing as of `0.7.0` across unit, integration, regression, and adversarial suites.
+336 tests passing as of `0.7.0` across unit, integration, regression, and adversarial suites.
 
 ---
 
