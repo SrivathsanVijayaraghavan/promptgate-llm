@@ -4,7 +4,7 @@ import pytest
 from promptgate import PromptGate
 
 
-gate = PromptGate()
+gate = PromptGate(skip_semantic=False)
 
 SEMANTIC_AVAILABLE = gate.semantic_detector.is_available()
 requires_model = pytest.mark.skipif(

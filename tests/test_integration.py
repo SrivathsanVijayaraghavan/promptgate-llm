@@ -147,7 +147,7 @@ def test_system_prompt_leak_has_own_category() -> None:
 
 # ── Phase 2 additions ──────────────────────────────────────────────────────────
 
-gate_p2 = PromptGate()
+gate_p2 = PromptGate(skip_semantic=False)
 
 _requires_model = pytest.mark.skipif(
     not gate_p2.semantic_detector.is_available(),

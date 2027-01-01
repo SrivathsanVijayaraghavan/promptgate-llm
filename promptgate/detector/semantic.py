@@ -54,7 +54,7 @@ class SemanticDetector:
     the highest-scoring chunk determines whether a signal is emitted.
     """
 
-    def __init__(self, threshold: float = 0.65) -> None:
+    def __init__(self, threshold: float = 0.65, load_model: bool = True) -> None:
         """Load model and pre-compute known attack embeddings.
 
         Args:
@@ -62,12 +62,17 @@ class SemanticDetector:
                        match is considered a signal. Default 0.65.
                        0.75 proved too strict for catching paraphrases
                        with all-MiniLM-L6-v2 in practice.
+            load_model: If False, skip importing/loading the embedding model
+                        so opt-out instances incur zero download/RAM cost.
         """
         self.threshold = threshold
         self._available = False
         self._model = None
         self._attacks: list[dict[str, str]] = []
         self._embeddings = None
+
+        if not load_model:
+            return
 
         if _IMPORT_ERROR is not None:
             return

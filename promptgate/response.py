@@ -41,7 +41,9 @@ def build_response(
 
     Args:
         decision: Policy decision (ALLOW, FLAG, REVIEW, BLOCK).
-        risk_score: Accumulated risk score from scorer [0.0, 1.0].
+        risk_score: Accumulated signal score from scorer [0.0, 1.0]. Exposed
+                    under ``confidence`` — this is a heuristic signal score,
+                    NOT a calibrated probability and NOT an enforcement action.
         threat_categories: Detected threat category names.
         signals: Flat list of detected signal dicts from all detectors.
         signals_checked: Pre-built audit trail list from gate.py.

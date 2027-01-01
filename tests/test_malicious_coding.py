@@ -4,7 +4,9 @@ from promptgate import PromptGate
 
 @pytest.fixture(scope="module")
 def gate():
-    return PromptGate()
+    # Input semantic layer is opt-in; these tests explicitly check the
+    # known_attacks.json malicious-coding semantic entries.
+    return PromptGate(skip_semantic=False)
 
 
 @pytest.mark.parametrize("prompt", [

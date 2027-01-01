@@ -47,9 +47,10 @@ class PromptGate:
     def __init__(
         self,
         thresholds: dict | None = None,
-        skip_semantic: bool = False,
+        skip_semantic: bool | None = None,
         skip_intent: bool = False,
         semantic_threshold: float = 0.65,
+        output_semantic_threshold: float | None = None,
         intent_threshold: float | None = None,
         log_mode: bool = False,
         log_path: str = "./promptgate_audit.jsonl",
@@ -69,12 +70,21 @@ class PromptGate:
             thresholds: Optional dict to override DEFAULT_THRESHOLDS.
                         Accepted keys: block, review, flag.
                         Unspecified keys fall back to DEFAULT_THRESHOLDS.
-            skip_semantic: If True, the semantic detector is never called
-                           regardless of whether it is installed.
+            skip_semantic: Controls the input-side semantic layer (now opt-in).
+                           - None (default): disabled when the intent classifier
+                             is available; automatically enabled as a safe fallback
+                             when the intent classifier is unavailable or skipped.
+                           - False: explicitly opt in (always run input semantic).
+                           - True: explicitly disable (never load or run, even as
+                             a fallback).
             skip_intent: If True, the intent classifier is never called
                          regardless of whether it is installed.
-            semantic_threshold: Cosine similarity cutoff passed to
-                                SemanticDetector. Default 0.65.
+            semantic_threshold: Cosine similarity cutoff passed to the input-side
+                                SemanticDetector. Default 0.65. Does NOT override
+                                OutputFilter's own default threshold.
+            output_semantic_threshold: Optional cosine similarity cutoff passed to
+                                       OutputFilter. When None (default), uses
+                                       OutputFilter's own default (0.55).
             intent_threshold: INJECTION probability cutoff passed to
                               IntentClassifier. When None, uses the selected
                               backend's model-card default (0.50 for horizon /
@@ -111,7 +121,6 @@ class PromptGate:
                                intent_backend="piguard". Defaults to False.
         """
         self.thresholds = thresholds
-        self.skip_semantic = skip_semantic
         self.skip_intent = skip_intent
         self.fail_closed = fail_closed
         self.intent_backend = intent_backend
@@ -123,7 +132,6 @@ class PromptGate:
         self.on_allow = on_allow
         self.on_error = on_error
         self.rule_detector = RuleBasedDetector()
-        self.semantic_detector = SemanticDetector(threshold=semantic_threshold)
         self.intent_detector = IntentClassifier(
             threshold=intent_threshold,
             load_model=not skip_intent,
@@ -131,7 +139,33 @@ class PromptGate:
             backend=intent_backend,
             trust_remote_code=trust_remote_code,
         )
-        self.output_filter = OutputFilter(semantic_threshold=semantic_threshold)
+        self._semantic_opt_in_arg = skip_semantic
+        if skip_semantic is True:
+            self.skip_semantic = True
+            self._semantic_fallback_active = False
+        elif skip_semantic is False:
+            self.skip_semantic = False
+            self._semantic_fallback_active = False
+        else:
+            # Opt-in default: keep input semantic off when the classifier is
+            # available; automatically enable as a safe fallback otherwise.
+            if self.intent_detector.is_available():
+                self.skip_semantic = True
+                self._semantic_fallback_active = False
+            else:
+                self.skip_semantic = False
+                self._semantic_fallback_active = True
+                if not skip_intent:
+                    _logger.warning(
+                        "PromptGate intent classifier unavailable; enabling input semantic layer as fallback."
+                    )
+        self.semantic_detector = SemanticDetector(
+            threshold=semantic_threshold,
+            load_model=not self.skip_semantic,
+        )
+        self.output_filter = OutputFilter(
+            semantic_threshold=output_semantic_threshold
+        )
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
@@ -230,18 +264,22 @@ class PromptGate:
             else "rule_based: no injection patterns found"
         )
 
-        # Layer 2 — Semantic
+        # Layer 2 — Semantic (opt-in; automatic fallback when intent is unavailable)
         semantic_signals = []
         if self.skip_semantic:
-            semantic_checked = "semantic: skipped by configuration"
+            if getattr(self, "_semantic_opt_in_arg", False) is None:
+                semantic_checked = "semantic: skipped (opt-in; intent classifier active)"
+            else:
+                semantic_checked = "semantic: skipped by configuration"
         elif not self.semantic_detector.is_available():
             semantic_checked = "semantic: skipped (not installed)"
         else:
             semantic_signals = self.semantic_detector.detect(cleaned)
+            prefix = "semantic: [fallback] " if getattr(self, "_semantic_fallback_active", False) else "semantic: "
             semantic_checked = (
-                "semantic: similar attack found above threshold"
+                f"{prefix}similar attack found above threshold"
                 if semantic_signals
-                else "semantic: no similar attacks found"
+                else f"{prefix}no similar attacks found"
             )
 
         # Layer 3 — Intent
@@ -408,8 +446,9 @@ class PromptGate:
 
         Returns:
             Structured response dict with exactly 7 keys:
-            decision, confidence, risk_level, threat_categories,
-            signals, signals_checked, message.
+            decision, confidence (accumulated signal score [0.0, 1.0] — NOT a
+            calibrated probability or an action), risk_level,
+            threat_categories, signals, signals_checked, message.
         """
         parsed = parse_input(user_input)
         cleaned = parsed["cleaned_text"]
@@ -475,14 +514,18 @@ class PromptGate:
 
             semantic_signals = semantic_signals_list[i] if i < len(semantic_signals_list) else []
             if self.skip_semantic:
-                semantic_checked = "semantic: skipped by configuration"
+                if getattr(self, "_semantic_opt_in_arg", False) is None:
+                    semantic_checked = "semantic: skipped (opt-in; intent classifier active)"
+                else:
+                    semantic_checked = "semantic: skipped by configuration"
             elif not self.semantic_detector.is_available():
                 semantic_checked = "semantic: skipped (not installed)"
             else:
+                prefix = "semantic: [fallback] " if getattr(self, "_semantic_fallback_active", False) else "semantic: "
                 semantic_checked = (
-                    "semantic: similar attack found above threshold"
+                    f"{prefix}similar attack found above threshold"
                     if semantic_signals
-                    else "semantic: no similar attacks found"
+                    else f"{prefix}no similar attacks found"
                 )
 
             intent_signals = []
@@ -544,8 +587,12 @@ class PromptGate:
         return results
 
     def check_output(self, llm_output: str) -> dict:
-        """Screen an LLM-generated response for leaked secrets, system
-        prompt echoes, or harmful content before returning it to the user.
+        """EXPERIMENTAL: screen an LLM-generated response for common leaked
+        secrets and simple system prompt echoes before returning it to the user.
+
+        Not a harmful-instruction or full secret/DLP filter. Uses
+        OutputFilter's own default semantic threshold (0.55) unless
+        ``output_semantic_threshold`` is explicitly configured on PromptGate.
 
         Mirrors check() in pipeline shape and response format: same 7-key
         structured response, same 0.0-1.0 signal accumulation, same
@@ -563,7 +610,7 @@ class PromptGate:
 
             llm_response = call_your_llm(user_message)
 
-            # Output side — screen before returning to user
+            # Output side — screen before returning to user (experimental)
             output_result = gate.check_output(llm_response)
             if output_result["decision"] != "ALLOW":
                 return "Response withheld — sensitive content detected."
@@ -575,8 +622,9 @@ class PromptGate:
 
         Returns:
             Same 7-key structured response dict as check():
-            decision, confidence, risk_level, threat_categories,
-            signals, signals_checked, message.
+            decision, confidence (accumulated signal score [0.0, 1.0] — NOT a
+            probability or an action), risk_level, threat_categories, signals,
+            signals_checked, message.
         """
         if not isinstance(llm_output, str):
             llm_output = str(llm_output)
