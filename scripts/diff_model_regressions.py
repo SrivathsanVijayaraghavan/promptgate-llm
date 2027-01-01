@@ -67,12 +67,29 @@ V3_PATH = Path("models/intent_classifier")
 OUT_PATH = Path("results/model_regression_diff.json")
 
 
+def _read_model_revision(path: Path) -> str:
+    meta = path / ".cache" / "huggingface" / "download" / "model.safetensors.metadata"
+    if meta.is_file():
+        lines = meta.read_text(encoding="utf-8").strip().splitlines()
+        if lines and lines[0].strip():
+            return lines[0].strip()
+    sentinel = path / ".promptgate_revision"
+    if sentinel.is_file():
+        val = sentinel.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    return "local/unpinned"
+
+
 def load_model(path: Path):
     if not path.is_dir():
         raise FileNotFoundError(
             f"Model not found at {path}. See recovery instructions in this "
             f"script's module docstring before running."
         )
+    resolved = path.resolve()
+    rev = _read_model_revision(resolved)
+    print(f"  Loaded model -> path={str(resolved)!r} revision={rev!r}")
     tokenizer = AutoTokenizer.from_pretrained(str(path))
     model = AutoModelForSequenceClassification.from_pretrained(str(path))
     model.eval()

@@ -25,6 +25,7 @@ Usage (via gate.py):
 """
 
 import re
+import threading
 import warnings
 from pathlib import Path
 from typing import Any
@@ -51,9 +52,8 @@ _PATTERNS_FILE = _PACKAGE_ROOT / "data" / "patterns" / "output_leaks.txt"
 _LEAKS_PATH = _PACKAGE_ROOT / "data" / "embeddings" / "known_leaks.json"
 
 _MODEL_NAME = "all-MiniLM-L6-v2"
-_SEMANTIC_THRESHOLD = 0.55  # Slightly higher than input semantic (0.65)
-                             # — output scanning has higher FP risk on
-                             # legitimate verbose responses
+_SEMANTIC_THRESHOLD = 0.55  # Default output-side semantic threshold (tuned in v0.6.1
+                             # on project-made output_eval; independent of input layer)
 
 
 def _load_output_patterns(patterns_file: Path) -> dict[str, list[re.Pattern]]:
@@ -94,15 +94,17 @@ def _load_output_patterns(patterns_file: Path) -> dict[str, list[re.Pattern]]:
 
 
 class OutputFilter:
-    """Detect sensitive or policy-violating content in LLM-generated output.
+    """Detect common leaked secrets and simple system prompt echoes in LLM output.
 
-    Two detection sub-layers:
-      1. Regex rule-based — high-precision patterns for secrets (API keys,
-         tokens, credentials) and structural markers (system prompt echoes,
-         harmful instruction templates). Runs on raw output text.
+    Experimental best-effort layer with two sub-layers:
+      1. Regex rule-based — patterns for common secrets (API keys, tokens,
+         credentials) and simple structural markers (system prompt echoes).
+         Runs on raw output text.
       2. Semantic similarity — optional sentence-transformer layer comparing
          output against known_leaks.json examples. Catches paraphrased or
-         partial leaks that don't match regex patterns exactly.
+         partial echoes/leaks that don't match regex patterns exactly.
+
+    Do not rely on this layer for harmful-instruction detection or full DLP.
 
     Both sub-layers produce the same signal dict structure as input
     detectors, enabling the shared aggregator/scorer/policy to treat input
@@ -111,28 +113,51 @@ class OutputFilter:
 
     def __init__(
         self,
-        semantic_threshold: float = _SEMANTIC_THRESHOLD,
+        semantic_threshold: float | None = None,
     ) -> None:
-        self._threshold = semantic_threshold
+        self._threshold = (
+            _SEMANTIC_THRESHOLD
+            if semantic_threshold is None
+            else semantic_threshold
+        )
         self._patterns = _load_output_patterns(_PATTERNS_FILE)
         self._semantic_available = False
+        self._semantic_load_attempted = False
+        self._semantic_load_lock = threading.Lock()
         self._model: Any = None
         self._leak_embeddings: Any = None
         self._leak_metadata: list[dict] = []
 
-        if SentenceTransformer is None:
-            return  # Degrade gracefully
+    def _ensure_semantic_loaded(self) -> None:
+        """Thread-safely lazy-load MiniLM and known_leaks.json on first use.
 
-        try:
-            self._model = SentenceTransformer(_MODEL_NAME)
-            self._load_known_leaks()
-            self._semantic_available = True
-        except Exception as exc:
-            warnings.warn(
-                f"OutputFilter: semantic layer unavailable: {exc}",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+        Uses double-checked locking and sets ``_semantic_load_attempted = True``
+        only in ``finally`` after loading finishes, so concurrent callers wait
+        until initialization completes instead of seeing an unloaded model.
+        """
+        # Default to True if constructed via OutputFilter.__new__() bypassing __init__.
+        if getattr(self, "_semantic_load_attempted", True):
+            return
+        lock = getattr(self, "_semantic_load_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if self._semantic_load_attempted:
+                return
+            try:
+                if SentenceTransformer is None:
+                    return  # Degrade gracefully
+                self._model = SentenceTransformer(_MODEL_NAME)
+                self._load_known_leaks()
+                self._semantic_available = True
+            except Exception as exc:
+                warnings.warn(
+                    f"OutputFilter: semantic layer unavailable: {exc}",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+            finally:
+                self._semantic_load_attempted = True
 
     def _load_known_leaks(self) -> None:
         """Pre-compute embeddings for known_leaks.json examples."""
@@ -191,7 +216,8 @@ class OutputFilter:
                     fired_types.add(signal_name)
                     break  # One signal per type, deduplication handled here
 
-        # Layer 2 — Semantic similarity (optional)
+        # Layer 2 — Semantic similarity (optional, lazy-loaded on first use)
+        self._ensure_semantic_loaded()
         if (
             self._semantic_available
             and self._leak_embeddings is not None

@@ -1,5 +1,13 @@
 # PromptGate — Build Case Study
 
+> **Correction Notice (2027-01-01):** This historical case study was written before the independent Phase 0–6 adversarial audit (`audit/REPORT.md`). **Several headline claims below do not hold on unseen data:**
+> - **Headline `98.3%` detection / `1.3%` FPR on `deepset/prompt-injections`:** Not reproducible with historical rules/data. `79.0%` (`139/176`) of the English-only attacks were inside the v4 training split, and the v4 `deepset` eval split was tuned on directly (`audit/phase1/results/phase1_metrics.json`, `audit/phase1/results/phase1_overlap_summary.json`). Real dataset labels are `263` injection / `399` benign (`662` total), not `330/332`.
+> - **Unseen-data over-blocking (pre-fix v0.6.1 legacy DistilBERT):** FPR jumped to `76.1%` on `NotInject`, `82.5%` on `custom_benign` (`100.0%` on inputs `>128` tokens), and `100.0%` on attack-stripped BIPIA contexts (`audit/phase2/results/phase2_metrics.json`).
+> - **Current default (`0.7.0`, `Horizon-Labs/prompt-injection-guard-base`):** Replaced legacy DistilBERT as default (`eval-freeze-v1` Phase 5 locked test: `0/300` Dolly `BLOCK` FPR, `191/200` direct `BLOCK` recall; Phase 6 evasion test found major Base64/ROT13/punctuation/padding weaknesses).
+> - **Scope:** English-only prompt-injection screening. `check_output()` is **experimental** and not a harmful-instruction or full secret/DLP filter.
+>
+> The original text below is preserved unchanged for historical transparency.
+
 This document is an honest technical account of how PromptGate was built across 8 phases, what decisions were made and why, what went wrong, and where the system still falls short. It is written for security-literate developers and researchers who want to understand the project before using or contributing to it.
 
 ---

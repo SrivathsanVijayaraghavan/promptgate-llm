@@ -52,6 +52,7 @@ def main():
     print("=" * 60)
     print("check_output() Semantic Threshold Sweep")
     print(f"Should-block: {total_block}  |  Should-allow: {total_allow}")
+    print("Loaded models -> intent: skipped | output_filter semantic: all-MiniLM-L6-v2 (per threshold)")
     print("=" * 60)
     print(f"\n{'Threshold':>10}  {'Detection':>12}  {'FP Rate':>10}  {'Recommendation'}")
     print("-" * 65)

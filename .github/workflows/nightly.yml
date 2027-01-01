@@ -1,7 +1,6 @@
 name: Nightly model tests
 on:
-  schedule:
-    - cron: '0 2 * * *'
+  # Scheduled trigger disabled (project not actively maintained); run manually only.
   workflow_dispatch:
 
 jobs:

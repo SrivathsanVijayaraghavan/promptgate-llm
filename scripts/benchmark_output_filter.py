@@ -29,6 +29,8 @@ def run_benchmark():
     from promptgate import PromptGate
 
     gate = PromptGate(skip_intent=True)  # output filter doesn't use intent layer
+    of_sem = "all-MiniLM-L6-v2 (available)" if getattr(gate.output_filter, "_semantic_available", False) else "unavailable"
+    print(f"Loaded models -> intent: skipped | output_filter semantic: {of_sem}")
 
     datasets = {
         "leaked_secrets":       (DATASET_DIR / "leaked_secrets.json",       1),

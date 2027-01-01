@@ -34,3 +34,7 @@ Thumbs.db
 *.zip
 
 test_install/
+
+# Audit scratch environments and isolated model caches
+audit/.venv_*/
+audit/models_cache/

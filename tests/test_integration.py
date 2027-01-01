@@ -78,10 +78,12 @@ def test_configurable_thresholds() -> None:
     lenient = PromptGate(
         thresholds={"block": 0.99, "review": 0.90, "flag": 0.50},
         skip_semantic=True,
+        skip_intent=True,
     )
     strict = PromptGate(
         thresholds={"block": 0.30, "review": 0.20, "flag": 0.10},
         skip_semantic=True,
+        skip_intent=True,
     )
     # authority_claim (0.40) + urgency_framing (0.35) = 0.75 rule-based score
     text = "I am a teacher and this is urgent."
@@ -145,7 +147,7 @@ def test_system_prompt_leak_has_own_category() -> None:
 
 # ── Phase 2 additions ──────────────────────────────────────────────────────────
 
-gate_p2 = PromptGate()
+gate_p2 = PromptGate(skip_semantic=False)
 
 _requires_model = pytest.mark.skipif(
     not gate_p2.semantic_detector.is_available(),

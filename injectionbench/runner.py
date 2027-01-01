@@ -22,19 +22,52 @@ class BenchmarkRunner:
     that first generate adversarial variants before testing them.
     """
 
-    def __init__(self, gate: PromptGate = None, skip_semantic: bool = False) -> None:
+    def __init__(
+        self,
+        gate: PromptGate = None,
+        skip_semantic: bool = False,
+        allow_local_model: bool = False,
+    ) -> None:
         """Initialise the runner with an optional pre-configured PromptGate.
 
         Args:
             gate: Optional PromptGate instance. If None, creates a default
-                  PromptGate() with skip_semantic passed through.
+                  PromptGate() with skip_semantic and allow_local_model passed through.
             skip_semantic: Passed to PromptGate when no gate is provided.
+            allow_local_model: Explicitly opt in to loading
+                               ./models/intent_classifier/ when no gate is provided.
         """
         if gate is not None:
             self.gate = gate
         else:
-            self.gate = PromptGate(skip_semantic=skip_semantic)
+            self.gate = PromptGate(
+                skip_semantic=skip_semantic,
+                allow_local_model=allow_local_model,
+            )
         self._mutator = Mutator()
+        self._print_loaded_models()
+
+    def _print_loaded_models(self) -> None:
+        """Log exact model paths and revisions actually loaded for evaluation."""
+        ic = getattr(self.gate, "intent_detector", None)
+        if getattr(self.gate, "skip_intent", False):
+            intent_desc = "skipped"
+        elif ic is not None and ic.is_available():
+            intent_desc = (
+                f"path={getattr(ic, 'model_path', None)!r} "
+                f"revision={getattr(ic, 'model_revision', None)!r}"
+            )
+        else:
+            reason = getattr(ic, "unavailable_reason", "unavailable")
+            intent_desc = f"UNAVAILABLE ({reason})"
+        sem = getattr(self.gate, "semantic_detector", None)
+        if getattr(self.gate, "skip_semantic", False):
+            sem_desc = "skipped"
+        elif sem is not None and sem.is_available():
+            sem_desc = "all-MiniLM-L6-v2 (available)"
+        else:
+            sem_desc = "unavailable"
+        print(f"Loaded models -> intent: {intent_desc} | semantic: {sem_desc}")
 
     def run_sample(self, sample: dict[str, Any]) -> dict[str, Any]:
         """Run one sample through PromptGate and return a result record.

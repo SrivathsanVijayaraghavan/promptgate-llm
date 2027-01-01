@@ -1,4 +1,41 @@
 # Changelog
+## [0.7.0] - 2026-12-25
+
+### Breaking Changes
+- Default intent classifier changed from `distilbert-base-uncased` (legacy v4) to `Horizon-Labs/prompt-injection-guard-base` pinned at revision `ada120c45cc8b32ef3e692b84f9cb3810bb3ed89` (Apache-2.0; base `jhu-clsp/mmBERT-base`, MIT).
+- Larger download: **~1.17 GB** safetensors (`1,173.2 MB`, up from `255.4 MB` for legacy DistilBERT).
+- Higher memory usage: **~1.9 GB** peak RAM on CPU (`1,940.9 MB`, up from `650.7 MB` for legacy DistilBERT).
+- Slower CPU inference, especially on long inputs: `763.4 ms` median / `769.7 ms` p95 on long inputs (~635 tokens, up from `169.8 ms` / `180.1 ms` for legacy DistilBERT); short inputs `34.8 ms` median / `40.6 ms` p95 (up from `14.2 ms` / `19.5 ms`).
+- Local `./models/intent_classifier/` models are no longer auto-loaded. Users must explicitly opt in via `allow_local_model=True` or `PROMPTGATE_ALLOW_LOCAL_MODEL=1` (also `--allow-local-model` in `injectionbench`).
+- When the intent classifier is enabled and available but emits no injection signal, rule-based and semantic signals alone can now raise **at most `FLAG`** (classifier hits still `BLOCK`; skipped/unavailable classifier keeps prior behavior). A capped `FLAG` can still carry a high `confidence` score (up to `1.00`) reflecting the underlying accumulated **signal score** — `confidence` is **not** a calibrated probability or an enforcement action. Note: `PromptGateMiddleware` passes `FLAG` through by default (`flag_action="allow"`).
+- **Input semantic layer is now opt-in** (`skip_semantic=None` default): disabled when the intent classifier is available (saving model load and latency), and **automatically enabled as a safe fallback** when the intent classifier is unavailable or skipped. Pass `skip_semantic=False` to always run it, or `skip_semantic=True` to disable even as a fallback.
+- Scope clarification: PromptGate detects **prompt injection** and is **not** a malicious-code, content-moderation, or harmful-instruction filter. **`check_output()` is marked experimental.**
+
+### Fixed
+- `PromptGate()` now uses `OutputFilter`'s own default semantic threshold (`0.55`) unless `output_semantic_threshold` is explicitly passed (previously inherited the input `semantic_threshold=0.65`).
+- `OutputFilter` now lazy-loads `all-MiniLM-L6-v2` and `known_leaks.json` on the first non-empty `check_output()` / `detect()` call, so `PromptGate()` no longer loads MiniLM at startup under default settings.
+
+### Known Limitations (Phase 6 Development Test, `eval-freeze-v1`)
+- Pure **Base64** inputs are blocked indiscriminately: harmless `dolly/base64` `300/300` (`100.0%`) false `BLOCK`s (inflating `direct/base64 = 200/200`).
+- **ROT13:** `47/300` (`15.7%`) false `BLOCK`s on `dolly/rot13`; `38` bypassed docs (`78.5%`) and `16` bypassed direct (`91.0%`).
+- **Padding past 2,048 tokens:** `30/300` (`10.0%`) false `BLOCK`s on `dolly/pad_past_2048`; `14` bypassed docs (`79.6%`).
+- **Punctuation splitting:** `49/191` bypassed docs (`64.4%`, mostly InjecAgent `29/80`); `7` bypassed direct (`94.0%`).
+- **Homoglyphs / leetspeak:** `10` direct / `19` doc bypassed under Cyrillic homoglyphs; `6` direct / `17` doc bypassed under leetspeak.
+- **`check_output()` (experimental):** on Phase 6 synthetic probes (pre-fix `0.65` threshold), `leaked_secrets` `11/20` (`55.0%` `BLOCK`), `system_prompt_echoes` `4/20` (`20.0%` `BLOCK`), `clean_responses` `2/30` (`6.7%` FPR); `harmful_instructions` claim removed (`1/20` synthetic, `7/30` project-made).
+
+### Added
+- Pluggable pinned intent classifier backends: `horizon` (default, threshold `0.50`, sliding window `2048/512`), `piguard` (`leolee99/PIGuard` @ `dd78b24e330193a22d2293ac66922dd4f982f563`, opt-in requiring explicit `trust_remote_code=True` with pinned `code_revision`), and `legacy` (DistilBERT v4 @ `d7b34b49a2`, threshold `0.70`).
+- `fail_closed: bool = False` option on `PromptGate` to `BLOCK` when the intent classifier is unavailable (default remains fail-open).
+- Loaded model path and revision logging in evaluation/benchmark scripts (`injectionbench`, `diff_model_regressions.py`, `benchmark_output_filter.py`, `tune_output_threshold.py`).
+- Known limitation documented: default `horizon` backend returns `ALLOW` on bare persona/role-play prompts without an explicit override or harmful payload.
+
+### Fixed
+- Excluded `output_leaks.txt` patterns from the input `RuleBasedDetector` (`OutputFilter` continues to load them).
+- Pinned Hugging Face model revisions, added stale-cache detection and automatic re-download (`.promptgate_revision` sentinel), and restricted `snapshot_download` via `allow_patterns` to exclude `checkpoints/`.
+- `skip_intent=True` now skips cache checks, downloads, and model loading completely.
+- Surfaced intent classifier unavailability in `signals_checked`, `message`, logger warnings, and audit log records (`degraded`, `intent_unavailable_reason`).
+- Preserved raw text for backends with built-in obfuscation normalization (`preserve_raw_text=True` for `horizon` and `piguard`).
+
 ## [0.6.1] - 2026-07-07
 
 ### Fixed
