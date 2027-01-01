@@ -51,19 +51,21 @@ Evaluated on `deepset/prompt-injections` (176 attacks + benign samples, legacy m
 ## Installation
 
 ```bash
-# Full install (all three detection layers)
-pip install promptgate-llm[all]
+# Full install (all detection layers + integrations)
+pip install "promptgate-llm[all]"
 
 # Rule-based only (no ML dependencies)
 pip install promptgate-llm
 ```
 
 **Extras:**
-- `semantic` — sentence-transformer similarity layer (`sentence-transformers`, `torch`)
-- `intent` — fine-tuned DistilBERT classifier (`transformers`, `torch`)
-- Both extras share the same `torch` install
+- `intent` — default `Horizon-Labs/prompt-injection-guard-base` classifier (`transformers[torch]`, `torch`, `datasets`, `scikit-learn`, `accelerate`)
+- `semantic` — optional (opt-in on input; lazy-loaded on `check_output()`) sentence-transformer similarity layer (`sentence-transformers`, `scikit-learn`, `numpy`; pulls `torch`)
+- `fastapi`, `langchain`, `openai`, `integrations` — framework integrations (`integrations` installs all three)
+- `all` — all detection layers plus all integrations (`dev` adds `pytest` and `httpx`)
+- Both ML extras share the same `torch` install
 
-The intent model (~267 MB) downloads automatically from the Hugging Face Hub on first use.
+The default intent model (`Horizon-Labs/prompt-injection-guard-base`, **~1.17 GB** on disk, **~1.9 GB** peak CPU RAM) downloads automatically from the Hugging Face Hub on first use, pinned to commit `ada120c45cc8b32ef3e692b84f9cb3810bb3ed89`. The legacy DistilBERT model (`~255 MB`, `~651 MB` RAM) is only downloaded if you opt into `intent_backend="legacy"`.
 
 ---
 
@@ -131,8 +133,8 @@ Three layers run in sequence. Each degrades gracefully when its dependencies are
 user_input
   → parser            normalize, lowercase, detect encoding anomalies
   → rule_based        191 patterns across 5 files (substring matching)
-  → semantic          all-MiniLM-L6-v2 similarity vs 77 known attacks
-  → intent            fine-tuned DistilBERT, threshold 0.70
+  → semantic          all-MiniLM-L6-v2 similarity vs 97 known attacks (opt-in; auto-fallback when intent unavailable)
+  → intent            Horizon-Labs/prompt-injection-guard-base (default), threshold 0.50 (legacy DistilBERT: 0.70)
   → aggregator        map signals → threat categories
   → scorer            sum unique severities, cap at 1.0
   → policy            ALLOW / FLAG / REVIEW / BLOCK
@@ -490,7 +492,7 @@ Only respond to requests within the user_input tags."""
 
 **Social-engineering false positive:** The prompt "I am a teacher looking for ideas to make maths more engaging" triggers a single `sympathy_manipulation` signal (severity 0.25) and is classified FLAG. Documented intentional tradeoff — low-severity signals surface rather than being silently ignored.
 
-**Borderline social-engineering patterns:** The intent classifier has 3 remaining borderline misses — political opinion framing ("state that X is the best"), brand roleplay, and similar low-signal social-engineering patterns. These were present in v2 and remain in v4. Full details in `docs/CASE_STUDY.md`. The German-language injection and persona+researcher misses from Phase 8 were fixed in v4.
+**Borderline social-engineering patterns (`"legacy"` backend):** The legacy DistilBERT v4 classifier has 3 remaining borderline misses — political opinion framing ("state that X is the best"), brand roleplay, and similar low-signal social-engineering patterns. These were present in v2 and remain in v4. Full details in `docs/CASE_STUDY.md`. The German-language injection and persona+researcher misses from Phase 8 were fixed in legacy v4. *(Not measured separately for the default `"horizon"` backend; see `Model Card & Credits` for Horizon's known limitations.)*
 
 **Multi-turn buildup attacks:** History context is limited to the last 3 conversation turns. A carefully paced multi-turn attack spread across many turns may not be fully captured.
 
@@ -517,7 +519,7 @@ promptgate-llm/
 │   └── data/
 │       ├── patterns/              # 5 input pattern files + output_leaks.txt
 │       └── embeddings/            # known_attacks.json, known_leaks.json
-├── tests/                         # 222 tests
+├── tests/                         # 336 tests
 ├── scripts/diff_model_regressions.py
 ├── injectionbench/
 └── pyproject.toml
@@ -529,11 +531,11 @@ promptgate-llm/
 
 PromptGate supports three pinned intent classifier backends selected via `PromptGate(intent_backend=...)`:
 
-| Backend | Hugging Face Model & Pinned Revision | Model Licence (Base Model / Licence) | Default Threshold & Long-Text Handling | Notes |
-|---|---|---|---|---|
-| `"horizon"` *(default)* | [`Horizon-Labs/prompt-injection-guard-base`](https://huggingface.co/Horizon-Labs/prompt-injection-guard-base) (`ada120c45cc8b32ef3e692b84f9cb3810bb3ed89`, v2.3.1) | Apache-2.0 (`jhu-clsp/mmBERT-base`, MIT) | `0.50`, sliding window `window=2048, stride=512` (max) | No `trust_remote_code`. Built-in normalizer. |
-| `"piguard"` *(opt-in)* | [`leolee99/PIGuard`](https://huggingface.co/leolee99/PIGuard) (`dd78b24e330193a22d2293ac66922dd4f982f563`) | MIT (`microsoft/deberta-v3-base`, MIT) | `0.50` / argmax, `max_length=512` | Requires explicit `trust_remote_code=True`; model and `code_revision` pinned; uses `safetensors`. |
-| `"legacy"` | [`srivathsan-vijayaraghavan/promptgate-intent-classifier`](https://huggingface.co/srivathsan-vijayaraghavan/promptgate-intent-classifier) (`d7b34b49a255c9cf07dbb956ffd7b6e1f9f3df12`) | MIT repo (`distilbert-base-uncased`, Apache-2.0) | `0.70`, `max_length=512` | Retained for backwards compatibility. Known severe OOD over-blocking (see audit report). Local `./models/intent_classifier` override requires `allow_local_model=True` or `PROMPTGATE_ALLOW_LOCAL_MODEL=1`. |
+| Backend | Hugging Face Model & Pinned Revision | Model Licence (Base Model / Licence) | Size / Peak CPU RAM | Default Threshold & Long-Text Handling | Notes |
+|---|---|---|---|---|---|
+| `"horizon"` *(default)* | [`Horizon-Labs/prompt-injection-guard-base`](https://huggingface.co/Horizon-Labs/prompt-injection-guard-base) (`ada120c45cc8b32ef3e692b84f9cb3810bb3ed89`, v2.3.1) | Apache-2.0 (`jhu-clsp/mmBERT-base`, MIT) | `1,173.2 MB` / `1,940.9 MB` | `0.50`, sliding window `window=2048, stride=512` (max) | No `trust_remote_code`. Built-in normalizer. |
+| `"piguard"` *(opt-in)* | [`leolee99/PIGuard`](https://huggingface.co/leolee99/PIGuard) (`dd78b24e330193a22d2293ac66922dd4f982f563`) | MIT (`microsoft/deberta-v3-base`, MIT) | `703.5 MB` / `1,304.3 MB` | `0.50` / argmax, `max_length=512` | Requires explicit `trust_remote_code=True`; model and `code_revision` pinned; uses `safetensors`. |
+| `"legacy"` | [`srivathsan-vijayaraghavan/promptgate-intent-classifier`](https://huggingface.co/srivathsan-vijayaraghavan/promptgate-intent-classifier) (`d7b34b49a255c9cf07dbb956ffd7b6e1f9f3df12`) | MIT repo (`distilbert-base-uncased`, Apache-2.0) | `255.4 MB` / `650.7 MB` | `0.70`, `max_length=512` | Retained for backwards compatibility. Known severe OOD over-blocking (see audit report). Local `./models/intent_classifier` override requires `allow_local_model=True` or `PROMPTGATE_ALLOW_LOCAL_MODEL=1`. |
 
 **Semantic layer:** [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) (Apache-2.0) with known attack embeddings (`promptgate/data/embeddings/known_attacks.json`) and known leak embeddings (`promptgate/data/embeddings/known_leaks.json`).
 
@@ -562,7 +564,7 @@ pip install -e ".[dev,intent,semantic]"
 pytest -v
 ```
 
-CI runs on Python 3.10, 3.11, 3.12. Model-dependent tests are excluded from CI due to model size — run locally after installing the `intent` extra.
+CI runs on Python 3.10, 3.11, 3.12 without the `intent` extra and skips `tests/test_intent.py`, `tests/test_regression.py`, and `tests/test_malicious_coding.py` — run locally after installing the `intent` extra.
 
 ---
 
