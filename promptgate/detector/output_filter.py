@@ -25,6 +25,7 @@ Usage (via gate.py):
 """
 
 import re
+import threading
 import warnings
 from pathlib import Path
 from typing import Any
@@ -122,30 +123,41 @@ class OutputFilter:
         self._patterns = _load_output_patterns(_PATTERNS_FILE)
         self._semantic_available = False
         self._semantic_load_attempted = False
+        self._semantic_load_lock = threading.Lock()
         self._model: Any = None
         self._leak_embeddings: Any = None
         self._leak_metadata: list[dict] = []
 
     def _ensure_semantic_loaded(self) -> None:
-        """Lazy-load MiniLM and known_leaks.json on first non-empty detect()."""
+        """Thread-safely lazy-load MiniLM and known_leaks.json on first use.
+
+        Uses double-checked locking and sets ``_semantic_load_attempted = True``
+        only in ``finally`` after loading finishes, so concurrent callers wait
+        until initialization completes instead of seeing an unloaded model.
+        """
         # Default to True if constructed via OutputFilter.__new__() bypassing __init__.
         if getattr(self, "_semantic_load_attempted", True):
             return
-        self._semantic_load_attempted = True
-
-        if SentenceTransformer is None:
-            return  # Degrade gracefully
-
-        try:
-            self._model = SentenceTransformer(_MODEL_NAME)
-            self._load_known_leaks()
-            self._semantic_available = True
-        except Exception as exc:
-            warnings.warn(
-                f"OutputFilter: semantic layer unavailable: {exc}",
-                RuntimeWarning,
-                stacklevel=3,
-            )
+        lock = getattr(self, "_semantic_load_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if self._semantic_load_attempted:
+                return
+            try:
+                if SentenceTransformer is None:
+                    return  # Degrade gracefully
+                self._model = SentenceTransformer(_MODEL_NAME)
+                self._load_known_leaks()
+                self._semantic_available = True
+            except Exception as exc:
+                warnings.warn(
+                    f"OutputFilter: semantic layer unavailable: {exc}",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+            finally:
+                self._semantic_load_attempted = True
 
     def _load_known_leaks(self) -> None:
         """Pre-compute embeddings for known_leaks.json examples."""

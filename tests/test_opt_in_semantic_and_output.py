@@ -108,6 +108,66 @@ def test_output_filter_lazy_loads_minilm_on_first_non_empty_detect(
     assert len(load_calls) == 1
 
 
+def test_output_filter_lazy_load_is_thread_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent first detect() calls must load MiniLM once and wait until
+    loading completes before running semantic matching."""
+    import threading
+    import time
+    import numpy as np
+    import promptgate.detector.output_filter as of_mod
+
+    load_started = threading.Event()
+    allow_finish = threading.Event()
+    load_count = 0
+    count_lock = threading.Lock()
+    thread_saw_semantic: dict[str, bool] = {}
+
+    class SlowFakeModel:
+        def __init__(self, name: str):
+            nonlocal load_count
+            with count_lock:
+                load_count += 1
+            load_started.set()
+            # Keep thread 1 inside init while thread 2 arrives
+            allow_finish.wait(timeout=2.0)
+
+        def encode(self, texts, convert_to_numpy=True, show_progress_bar=False):
+            return np.ones((len(texts), 4), dtype=float)
+
+    monkeypatch.setattr(of_mod, "SentenceTransformer", SlowFakeModel)
+    monkeypatch.setattr(
+        of_mod,
+        "cosine_similarity",
+        lambda a, b: np.full((len(a), len(b)), 0.99),
+    )
+
+    of = OutputFilter()
+
+    def worker(name: str) -> None:
+        sigs = of.detect("suspected leaked text")
+        thread_saw_semantic[name] = any(
+            s["signal"] == "semantic_output_similarity" for s in sigs
+        )
+
+    t1 = threading.Thread(target=worker, args=("t1",))
+    t2 = threading.Thread(target=worker, args=("t2",))
+    t1.start()
+    assert load_started.wait(timeout=2.0)
+    t2.start()
+    time.sleep(0.05)  # Give t2 time to hit _ensure_semantic_loaded() mid-load
+    allow_finish.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert load_count == 1
+    assert thread_saw_semantic["t1"] is True
+    assert thread_saw_semantic["t2"] is True, (
+        "Racing thread bypassed incomplete lazy-load and missed semantic signal"
+    )
+
+
 def test_promptgate_startup_does_not_load_minilm_via_output_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

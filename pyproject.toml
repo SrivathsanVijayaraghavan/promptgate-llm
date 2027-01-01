@@ -70,6 +70,30 @@ Homepage = "https://github.com/SrivathsanVijayaraghavan/promptgate-llm"
 [tool.hatch.build.targets.wheel]
 packages = ["promptgate", "injectionbench"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "promptgate/**",
+    "injectionbench/**",
+    "tests/**",
+    "docs/CASE_STUDY.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "pyproject.toml",
+    "conftest.py",
+]
+exclude = [
+    "audit",
+    "audit/**",
+    "models",
+    "models/**",
+    "dist",
+    "dist/**",
+    "docs/PromptGate_Complete_Knowledge_Book.pdf",
+    "**/__pycache__",
+    "**/*.pyc",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
