@@ -121,9 +121,17 @@ class OutputFilter:
         )
         self._patterns = _load_output_patterns(_PATTERNS_FILE)
         self._semantic_available = False
+        self._semantic_load_attempted = False
         self._model: Any = None
         self._leak_embeddings: Any = None
         self._leak_metadata: list[dict] = []
+
+    def _ensure_semantic_loaded(self) -> None:
+        """Lazy-load MiniLM and known_leaks.json on first non-empty detect()."""
+        # Default to True if constructed via OutputFilter.__new__() bypassing __init__.
+        if getattr(self, "_semantic_load_attempted", True):
+            return
+        self._semantic_load_attempted = True
 
         if SentenceTransformer is None:
             return  # Degrade gracefully
@@ -136,7 +144,7 @@ class OutputFilter:
             warnings.warn(
                 f"OutputFilter: semantic layer unavailable: {exc}",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
 
     def _load_known_leaks(self) -> None:
@@ -196,7 +204,8 @@ class OutputFilter:
                     fired_types.add(signal_name)
                     break  # One signal per type, deduplication handled here
 
-        # Layer 2 — Semantic similarity (optional)
+        # Layer 2 — Semantic similarity (optional, lazy-loaded on first use)
+        self._ensure_semantic_loaded()
         if (
             self._semantic_available
             and self._leak_embeddings is not None

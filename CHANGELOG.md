@@ -13,6 +13,7 @@
 
 ### Fixed
 - `PromptGate()` now uses `OutputFilter`'s own default semantic threshold (`0.55`) unless `output_semantic_threshold` is explicitly passed (previously inherited the input `semantic_threshold=0.65`).
+- `OutputFilter` now lazy-loads `all-MiniLM-L6-v2` and `known_leaks.json` on the first non-empty `check_output()` / `detect()` call, so `PromptGate()` no longer loads MiniLM at startup under default settings.
 
 ### Known Limitations (Phase 6 Development Test, `eval-freeze-v1`)
 - Pure **Base64** inputs are blocked indiscriminately: harmless `dolly/base64` `300/300` (`100.0%`) false `BLOCK`s (inflating `direct/base64 = 200/200`).

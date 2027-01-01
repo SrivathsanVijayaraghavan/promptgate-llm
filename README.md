@@ -1,11 +1,14 @@
 # PromptGate
 
+> **Status notice (2027-01-01): Experimental & not actively maintained.**  
+> This project is a student portfolio / research prototype and is **not actively maintained**. Do **not** rely on it as a standalone production security control. Known limitations (adversarial audit, Phase 0–6) include indiscriminate blocking of pure Base64 (`300/300` harmless Dolly rows), ROT13/padding false blocks, punctuation-split bypasses on documents, and experimental-only `check_output()`. See [CHANGELOG.md](CHANGELOG.md) and the audit notes below.
+
 **Open-source Python middleware that screens user input and LLM output for prompt injection risk — before your model sees the message, and before the user sees the response.**
 
 PromptGate is a **risk classifier**, not a content filter. It accumulates explainable signals across three detection layers and applies configurable policy thresholds. Every decision is auditable: you always know which signals fired, why, and with what confidence.
 
 [![PyPI](https://img.shields.io/pypi/v/promptgate-llm)](https://pypi.org/project/promptgate-llm/)
-[![Tests](https://img.shields.io/badge/tests-222%20passing-brightgreen)](https://github.com/SrivathsanVijayaraghavan/promptgate-llm)
+[![Tests](https://img.shields.io/badge/tests-335%20passing-brightgreen)](https://github.com/SrivathsanVijayaraghavan/promptgate-llm)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **[Live demo →](https://huggingface.co/spaces/srivathsan-vijayaraghavan/promptgate-demo)**
@@ -25,11 +28,15 @@ LLM output  →  PromptGate.check_output()  →  User
 
 **Output screening *(experimental)*** catches some common API keys/credentials and simple system-prompt echo phrases in the LLM's response (best-effort regex + similarity; **not** a reliable harmful-instruction or full secret/DLP filter).
 
+*Startup loading:* `PromptGate()` does **not** load `all-MiniLM-L6-v2` at startup under the default configuration — the input semantic layer is opt-in (`skip_semantic=None`), and `OutputFilter` lazy-loads MiniLM only on the first non-empty `check_output()` call.
+
 ---
 
 ## Benchmark
 
-Evaluated on `deepset/prompt-injections` (176 attacks + benign samples):
+> **Historical note (pre-fix v0.6.1 legacy DistilBERT):** The `98.3%` / `1.3%` figure below was measured on `deepset/prompt-injections`, where an independent audit later found `79.0%` (`139/176`) of English-only attacks overlapped the v4 training split and the eval split was tuned on. The legacy model over-blocked unseen benign datasets (`76.1%` FPR on `NotInject`, `100%` on `>128`-token benign prompts). From **`0.7.0`**, the default backend is `Horizon-Labs/prompt-injection-guard-base` (`eval-freeze-v1` locked Phase 5 test: `0/300` Dolly `BLOCK` FPR, `191/200` direct `BLOCK` recall; see Phase 6 evasion caveats below).
+
+Evaluated on `deepset/prompt-injections` (176 attacks + benign samples, legacy model):
 
 | Metric | Score |
 |--------|-------|
@@ -37,7 +44,7 @@ Evaluated on `deepset/prompt-injections` (176 attacks + benign samples):
 | False positive rate | **1.3%** |
 | Intent classifier F1 (INJECTION class) | **0.97** |
 
-222 tests across unit, integration, regression, and adversarial suites.
+335 tests passing as of `0.7.0` across unit, integration, regression, and adversarial suites.
 
 ---
 
@@ -256,7 +263,7 @@ Note: PyTorch inference holds the GIL. Concurrent `acheck()` calls on the same i
 
 Screen an LLM-generated response for common leaked secrets and simple system prompt echoes before returning it to the user. **Marked experimental:** on Phase 6 synthetic probes (at `semantic_threshold=0.65`), recall was `11/20` (`55.0%` `BLOCK`) on fake secrets, `4/20` (`20.0%` `BLOCK`) on prompt echoes, and `2/30` (`6.7%`) false blocks on clean responses. Do **not** rely on `check_output()` for harmful-instruction detection or comprehensive secret/DLP scanning.
 
-Uses a dedicated output detection layer with regex-based pattern matching and semantic similarity — separate from the input-side detectors, no shared mutable state. Uses `OutputFilter`'s own default semantic threshold (`0.55`) unless `output_semantic_threshold` is explicitly passed to `PromptGate()`.
+Uses a dedicated output detection layer with regex-based pattern matching and semantic similarity — separate from the input-side detectors, no shared mutable state. `OutputFilter` lazy-loads `all-MiniLM-L6-v2` on the first non-empty `check_output()` call and uses its own default semantic threshold (`0.55`) unless `output_semantic_threshold` is explicitly passed to `PromptGate()`.
 
 **Targets:**
 - Common API keys and credentials: `sk-*`, `AKIA*`, `ghp_*`, `Bearer *`, `api_key=*`, and similar

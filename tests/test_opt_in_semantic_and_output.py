@@ -60,10 +60,86 @@ def _stub_detectors(monkeypatch: pytest.MonkeyPatch, *, intent_available: bool):
 
 
 def test_output_filter_uses_own_default_when_none_passed() -> None:
-    of = OutputFilter.__new__(OutputFilter)
-    # Test constructor logic without loading MiniLM
-    assert _SEMANTIC_THRESHOLD == 0.55
-    del of
+    of = OutputFilter()
+    assert of._threshold == _SEMANTIC_THRESHOLD == 0.55
+    assert of._semantic_load_attempted is False
+    assert of._model is None
+
+
+def test_output_filter_lazy_loads_minilm_on_first_non_empty_detect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import promptgate.detector.output_filter as of_mod
+
+    load_calls: list[str] = []
+
+    class FakeModel:
+        def __init__(self, name: str):
+            load_calls.append(name)
+
+        def encode(self, texts, convert_to_numpy=True, show_progress_bar=False):
+            import numpy as np
+            return np.ones((len(texts), 4), dtype=float)
+
+    monkeypatch.setattr(of_mod, "SentenceTransformer", FakeModel)
+    monkeypatch.setattr(
+        of_mod,
+        "cosine_similarity",
+        lambda a, b: [[0.0] * len(b)],
+    )
+
+    of = OutputFilter()
+    assert load_calls == []
+    assert of._semantic_load_attempted is False
+
+    # Empty/whitespace input must NOT trigger MiniLM load
+    assert of.detect("") == []
+    assert of.detect("   ") == []
+    assert load_calls == []
+
+    # First non-empty detect() loads MiniLM exactly once
+    of.detect("hello clean output")
+    assert len(load_calls) == 1
+    assert of._semantic_load_attempted is True
+    assert of._semantic_available is True
+
+    # Subsequent calls reuse the loaded model
+    of.detect("another clean output")
+    assert len(load_calls) == 1
+
+
+def test_promptgate_startup_does_not_load_minilm_via_output_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import promptgate.detector.output_filter as of_mod
+    import promptgate.gate as gate_mod
+
+    load_calls: list[str] = []
+
+    class FakeIntent:
+        backend = "horizon"
+        preserve_raw_text = True
+        unavailable_reason = None
+
+        def __init__(self, **kwargs):
+            pass
+
+        def is_available(self) -> bool:
+            return True
+
+        def detect(self, text: str) -> list[dict]:
+            return []
+
+    class FakeModel:
+        def __init__(self, name: str):
+            load_calls.append(name)
+
+    monkeypatch.setattr(gate_mod, "IntentClassifier", FakeIntent)
+    monkeypatch.setattr(of_mod, "SentenceTransformer", FakeModel)
+
+    g = PromptGate()
+    assert g.skip_semantic is True
+    assert load_calls == []
 
 
 def test_promptgate_does_not_override_output_filter_default(monkeypatch: pytest.MonkeyPatch) -> None:
